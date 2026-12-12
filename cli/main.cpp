@@ -317,7 +317,7 @@ static void actPlaceBid() {
     Result r = g_system.placeBid(g_currentUser, itemId, amount);
     printResult(r);
     if (r.ok) {
-        printHint("MaxHeap::push O(log n) + LinkedList::pushFront O(1)");
+        printHint("MaxHeap::push O(log n) + LinkedList::pushFront O(1)（結標前 5 分鐘內出價會自動延長結標：AVL remove + insert）");
     }
 }
 
@@ -329,7 +329,7 @@ static void actCancelBid() {
     Result r = g_system.cancelBid(g_currentUser, itemId);
     printResult(r);
     if (r.ok) {
-        printHint("MaxHeap::removeById O(log n)（HashTable 記錄位置）+ 歷史標記已撤標");
+        printHint("MaxHeap::removeById O(log n)（陣列位置表）+ 歷史標記已撤標");
     }
 }
 

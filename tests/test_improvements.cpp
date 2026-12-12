@@ -2,6 +2,7 @@
 //
 // 共同做法：新做法（核心程式）與「舊做法／暴力解」隨機比對，結果必須逐筆相同。
 // 測試檔可以自由使用 STL（限制只針對 core/）。
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -700,6 +701,194 @@ static void test_p5_load_validates_bid_ids() {
     ASSERT_TRUE(contains(r.message, "已達上限"));
 }
 
+// ======================================================================
+// 問題 6：結標前不可撤標（bid shielding）＋最後一刻出價自動延長結標（soft close）
+// ======================================================================
+
+// 準備：賣家 s 刊登一件第 100 分鐘結標的商品（id 1）；b、c 是競標者
+static void p6Setup(AuctionSystem& sys, long long duration = 100) {
+    sys.registerUser("s");
+    sys.registerUser("b");
+    sys.registerUser("c");
+    sys.listItem("s", "item", "d", 10, 1, duration);
+}
+
+// 例子 A：剩餘時間 > N 可以撤標；剩餘時間 <= N（含剛好 N）不可撤標，訊息明確
+static void test_p6_cancel_lock_window() {
+    ASSERT_EQ(10, AuctionSystem::CANCEL_LOCK_MINUTES);
+    AuctionSystem sys;
+    p6Setup(sys);
+    sys.advanceTime(50);
+    ASSERT_TRUE(sys.placeBid("b", 1, 20).ok);
+    sys.advanceTime(39);                                    // 第 89 分鐘：剩餘 11 > 10
+    Result early = sys.cancelBid("b", 1);
+    ASSERT_TRUE(early.ok);
+    ASSERT_TRUE(sys.placeBid("b", 1, 20).ok);               // 剩餘 11 分鐘，不會延長
+    ASSERT_EQ(100, sys.findItem(1)->endTime);
+    sys.advanceTime(1);                                     // 第 90 分鐘：剩餘剛好 10 → 鎖定
+    Result locked = sys.cancelBid("b", 1);
+    ASSERT_FALSE(locked.ok);
+    ASSERT_TRUE(contains(locked.message, "結標前 10 分鐘內不可撤回出價"));
+    ASSERT_EQ(20, sys.highestBid(1)->amount);               // 出價仍在
+    ASSERT_TRUE(sys.findItem(1)->bidHeap.isValid());
+    sys.advanceTime(5);                                     // 越接近結標越不能撤
+    ASSERT_FALSE(sys.cancelBid("b", 1).ok);
+    // 沒有出價的人撤標，仍是「沒有可撤回的出價」（鎖定規則只在有出價時才會輪到）
+    AuctionSystem sys2;
+    p6Setup(sys2);
+    ASSERT_FALSE(sys2.cancelBid("c", 1).ok);
+}
+
+// 例子 B：剩餘時間 < W 才延長；延長為 now + W；連續延長多次；之後才結標
+static void test_p6_soft_close_extends() {
+    ASSERT_EQ(5, AuctionSystem::SOFT_CLOSE_WINDOW);
+    AuctionSystem sys;
+    p6Setup(sys);
+    sys.advanceTime(94);                                    // 剩餘 6：不延長
+    Result r1 = sys.placeBid("b", 1, 20);
+    ASSERT_TRUE(r1.ok);
+    ASSERT_FALSE(contains(r1.message, "延長"));
+    ASSERT_EQ(100, sys.findItem(1)->endTime);
+    sys.advanceTime(1);                                     // 第 95 分鐘：剩餘剛好 5，不是「不到 5」→ 不延長
+    ASSERT_TRUE(sys.placeBid("c", 1, 21).ok);
+    ASSERT_EQ(100, sys.findItem(1)->endTime);
+    sys.advanceTime(1);                                     // 第 96 分鐘：剩餘 4 → 延長為 101
+    Result r2 = sys.placeBid("b", 1, 22);
+    ASSERT_TRUE(r2.ok);
+    ASSERT_TRUE(contains(r2.message, "已自動延長結標至第 101 分鐘"));
+    ASSERT_EQ(101, sys.findItem(1)->endTime);
+    sys.advanceTime(4);                                     // 第 100 分鐘：原本的結標時間，現在還沒結標
+    ASSERT_TRUE(sys.findItem(1)->status == Item::OPEN);
+    ASSERT_EQ(1, (int)sys.upcomingItems(8).size());
+    ASSERT_TRUE(sys.placeBid("c", 1, 23).ok);               // 剩餘 1 → 再延長為 105
+    ASSERT_EQ(105, sys.findItem(1)->endTime);
+    ASSERT_FALSE(sys.cancelBid("c", 1).ok);                 // 延長後以新的結標時間計算：剩餘 5 <= 10，不可撤標
+    sys.advanceTime(4);                                     // 第 104 分鐘仍進行中
+    ASSERT_TRUE(sys.findItem(1)->status == Item::OPEN);
+    sys.advanceTime(1);                                     // 第 105 分鐘：結標，得標者是最高價的 c
+    ASSERT_TRUE(sys.findItem(1)->status != Item::OPEN);
+    ASSERT_EQ(0, (int)sys.upcomingItems(8).size());
+    ASSERT_EQ(23, sys.findItem(1)->bidHeap.top()->amount);
+}
+
+// 延長結標後，AVL 樹順序與 upcomingItems / itemsEndingBetween 仍正確；其他商品不受影響
+static void test_p6_tree_order_after_extension() {
+    AuctionSystem sys;
+    sys.registerUser("s");
+    sys.registerUser("b");
+    sys.listItem("s", "a", "d", 10, 1, 100);   // 1：第 100 分鐘
+    sys.listItem("s", "b", "d", 10, 1, 98);    // 2：第 98 分鐘
+    sys.listItem("s", "c", "d", 10, 1, 102);   // 3：第 102 分鐘
+    sys.advanceTime(97);
+    ASSERT_TRUE(sys.placeBid("b", 2, 10).ok);               // 2 剩 1 分鐘 → 延長為 102（與商品 3 同一時刻，依 id 排序）
+    ASSERT_EQ(102, sys.findItem(2)->endTime);
+    DynArray<int> order = sys.upcomingItems(8);
+    ASSERT_EQ(3, (int)order.size());
+    ASSERT_EQ(1, order.get(0));
+    ASSERT_EQ(2, order.get(1));
+    ASSERT_EQ(3, order.get(2));
+    ASSERT_TRUE(sys.placeBid("b", 1, 10).ok);               // 1 剩 3 分鐘 → 延長為 102；三件同一時刻
+    ASSERT_EQ(102, sys.findItem(1)->endTime);
+    order = sys.upcomingItems(8);
+    ASSERT_EQ(1, order.get(0));
+    ASSERT_EQ(2, order.get(1));
+    ASSERT_EQ(3, order.get(2));
+    ASSERT_EQ(3, (int)sys.itemsEndingBetween(102, 102).size());
+    ASSERT_EQ(0, (int)sys.itemsEndingBetween(98, 101).size());
+    sys.advanceTime(4);                                     // 第 101 分鐘：都還沒結標
+    ASSERT_EQ(3, (int)sys.upcomingItems(8).size());
+    sys.advanceToNextEnd();                                 // 直接跳到下一個結標時間：第 102 分鐘，三件一起結標
+    ASSERT_EQ(102, sys.now());
+    ASSERT_EQ(0, (int)sys.upcomingItems(8).size());
+    ASSERT_EQ(3, (int)sys.lastClosedItems().size());
+}
+
+// 隨機出價／撤標／快轉：與暴力解（只記每件商品的 endTime 並照規則推算）逐步比對，並檢查樹的順序
+static void test_p6_random_matches_model() {
+    SimpleRandom rng(61);
+    AuctionSystem sys;
+    sys.registerUser("s");
+    sys.registerUser("a");
+    sys.registerUser("b");
+    const int itemCount = 12;
+    std::vector<long long> modelEnd;
+    std::vector<bool> modelOpen;
+    for (int i = 0; i < itemCount; i++) {
+        long long duration = 20 + rng.next(60);
+        sys.listItem("s", "item", "d", 10, 1, duration);
+        modelEnd.push_back(duration);
+        modelOpen.push_back(true);
+    }
+    long long now = 0;
+    for (int step = 0; step < 4000; step++) {
+        int action = rng.next(10);
+        if (action < 2) {
+            int minutes = 1 + rng.next(3);
+            sys.advanceTime(minutes);
+            now += minutes;
+            for (int i = 0; i < itemCount; i++) {
+                if (modelOpen[i] && modelEnd[i] <= now) modelOpen[i] = false;
+            }
+        } else {
+            int index = rng.next(itemCount);
+            int itemId = index + 1;
+            const char* user = (rng.next(2) == 0) ? "a" : "b";
+            bool isCancel = action >= 8;
+            bool hasBid = false;
+            if (isCancel) {
+                const Item* item = sys.findItem(itemId);
+                const DynArray<Bid*>* mine = item->activeBidsOf.find(user);
+                hasBid = (mine != nullptr && !mine->empty());
+            }
+            Result r = isCancel ? sys.cancelBid(user, itemId)
+                                : sys.placeBid(user, itemId, AuctionSystem::minNextBid(*sys.findItem(itemId)));
+            bool open = modelOpen[index] && modelEnd[index] > now;
+            long long remaining = modelEnd[index] - now;
+            if (isCancel) {
+                bool expected = open && hasBid && remaining > AuctionSystem::CANCEL_LOCK_MINUTES;
+                ASSERT_EQ(expected, r.ok);
+            } else {
+                ASSERT_EQ(open, r.ok);
+                if (open && remaining < AuctionSystem::SOFT_CLOSE_WINDOW) {
+                    modelEnd[index] = now + AuctionSystem::SOFT_CLOSE_WINDOW;
+                }
+            }
+            ASSERT_EQ(modelEnd[index], sys.findItem(itemId)->endTime);
+        }
+        if (step % 40 == 0) {
+            // upcomingItems 必須等於「進行中商品依 (endTime, id) 排序」
+            DynArray<int> order = sys.upcomingItems(0);
+            std::vector<std::pair<long long, int> > expected;
+            for (int i = 0; i < itemCount; i++) {
+                if (modelOpen[i]) expected.push_back(std::make_pair(modelEnd[i], i + 1));
+            }
+            std::sort(expected.begin(), expected.end());
+            ASSERT_EQ((int)expected.size(), (int)order.size());
+            for (int i = 0; i < (int)expected.size() && i < order.size(); i++) {
+                ASSERT_EQ(expected[i].second, order.get(i));
+            }
+        }
+    }
+}
+
+// 延長後存檔／讀檔：endTime 保留、存檔格式不變（逐位元組相同），讀檔後在延長後的時間結標
+static void test_p6_save_load_after_extension() {
+    AuctionSystem sys;
+    p6Setup(sys);
+    sys.advanceTime(97);
+    ASSERT_TRUE(sys.placeBid("b", 1, 20).ok);               // 延長為 102
+    std::string text = sys.saveToString();
+    AuctionSystem loaded;
+    ASSERT_TRUE(loaded.loadFromString(text).ok);
+    ASSERT_EQ(text, loaded.saveToString());
+    ASSERT_EQ(102, loaded.findItem(1)->endTime);
+    loaded.advanceTime(4);                                  // 第 101 分鐘：進行中
+    ASSERT_TRUE(loaded.findItem(1)->status == Item::OPEN);
+    ASSERT_FALSE(loaded.cancelBid("b", 1).ok);              // 在鎖定時間內
+    loaded.advanceTime(1);
+    ASSERT_TRUE(loaded.findItem(1)->status != Item::OPEN);
+}
+
 void run_improvement_tests() {
     RUN_TEST(test_p4_random_bid_cancel_matches_legacy);
     RUN_TEST(test_p4_cancel_stack_order);
@@ -714,4 +903,9 @@ void run_improvement_tests() {
     RUN_TEST(test_p5_shared_positions_between_heaps);
     RUN_TEST(test_p5_auction_shared_table_consistency);
     RUN_TEST(test_p5_load_validates_bid_ids);
+    RUN_TEST(test_p6_cancel_lock_window);
+    RUN_TEST(test_p6_soft_close_extends);
+    RUN_TEST(test_p6_tree_order_after_extension);
+    RUN_TEST(test_p6_random_matches_model);
+    RUN_TEST(test_p6_save_load_after_extension);
 }

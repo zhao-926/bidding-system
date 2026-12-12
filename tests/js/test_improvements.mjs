@@ -4,7 +4,7 @@
 // 共同做法：新做法（web/js/core）與「舊做法／暴力解」隨機比對，結果必須逐筆相同。
 // 測試檔可以自由使用 JS 內建陣列（限制只針對 web/js/core/）。
 
-import { AuctionSystem, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE } from '../../web/js/core/AuctionSystem.js';
+import { AuctionSystem, CANCEL_LOCK_MINUTES, SOFT_CLOSE_WINDOW, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE } from '../../web/js/core/AuctionSystem.js';
 import { AVLTree } from '../../web/js/core/AVLTree.js';
 import { BST } from '../../web/js/core/BST.js';
 import { MaxHeap } from '../../web/js/core/MaxHeap.js';
@@ -728,6 +728,166 @@ test('讀檔驗證出價編號：範圍、重複；nextBidId 超過上限時出�
         'item|1|s|t1|d|10|1|100|0||0\n').ok, '載入 nextBidId 超過上限的檔案');
     const r = full.placeBid('b', 1, 50);
     check(!r.ok && r.message.includes('已達上限'), '出價得到明確錯誤');
+});
+
+// ======================================================================
+// 問題 6：結標前不可撤標（bid shielding）＋最後一刻出價自動延長結標（soft close）
+// ======================================================================
+
+console.log('== 問題 6：撤標限制與自動延長結標 ==');
+
+// 準備：賣家 s 刊登一件第 100 分鐘結標的商品（id 1）；b、c 是競標者
+function p6Setup() {
+    const sys = new AuctionSystem();
+    sys.registerUser('s');
+    sys.registerUser('b');
+    sys.registerUser('c');
+    sys.listItem('s', 'item', 'd', 10, 1, 100);
+    return sys;
+}
+
+test('撤標限制：剩餘時間 > N 可以撤標；<= N（含剛好 N）不可撤標，訊息明確', () => {
+    eq(10, CANCEL_LOCK_MINUTES, 'N');
+    const sys = p6Setup();
+    sys.advanceTime(50);
+    check(sys.placeBid('b', 1, 20).ok, '出價');
+    sys.advanceTime(39);                                    // 第 89 分鐘：剩餘 11
+    check(sys.cancelBid('b', 1).ok, '剩餘 11 分鐘可撤標');
+    check(sys.placeBid('b', 1, 20).ok, '再出價');
+    eq(100, sys.findItem(1).endTime, '剩餘 11 分鐘不延長');
+    sys.advanceTime(1);                                     // 第 90 分鐘：剩餘剛好 10 → 鎖定
+    const locked = sys.cancelBid('b', 1);
+    check(!locked.ok && locked.message.includes('結標前 10 分鐘內不可撤回出價'), '剩餘 10 分鐘不可撤標');
+    eq(20, sys.highestBid(1).amount, '出價仍在');
+    check(sys.findItem(1).bidHeap.isValid(), 'Heap 合法');
+    sys.advanceTime(5);
+    check(!sys.cancelBid('b', 1).ok, '越接近結標越不能撤');
+    check(!p6Setup().cancelBid('c', 1).ok, '沒有出價的人撤標仍失敗');
+});
+
+test('自動延長結標：剩餘 < W 才延長為 now + W；連續延長多次；延長後才結標', () => {
+    eq(5, SOFT_CLOSE_WINDOW, 'W');
+    const sys = p6Setup();
+    sys.advanceTime(94);                                    // 剩餘 6
+    const r1 = sys.placeBid('b', 1, 20);
+    check(r1.ok && !r1.message.includes('延長'), '剩餘 6 不延長');
+    eq(100, sys.findItem(1).endTime, 'endTime 不變');
+    sys.advanceTime(1);                                     // 剩餘剛好 5：不是「不到 5」
+    check(sys.placeBid('c', 1, 21).ok, '出價');
+    eq(100, sys.findItem(1).endTime, '剩餘剛好 5 不延長');
+    sys.advanceTime(1);                                     // 第 96 分鐘：剩餘 4
+    const r2 = sys.placeBid('b', 1, 22);
+    check(r2.ok && r2.message.includes('已自動延長結標至第 101 分鐘'), '延長訊息：' + r2.message);
+    eq(101, sys.findItem(1).endTime, '延長為 101');
+    sys.advanceTime(4);                                     // 第 100 分鐘：原本的結標時間
+    check(sys.findItem(1).status === ITEM_OPEN, '還沒結標');
+    eq(1, sys.upcomingItems(8).size(), '仍在即將結標列表');
+    check(sys.placeBid('c', 1, 23).ok, '再出價');
+    eq(105, sys.findItem(1).endTime, '再延長為 105');
+    check(!sys.cancelBid('c', 1).ok, '延長後以新的結標時間計算：剩餘 5 <= 10，不可撤標');
+    sys.advanceTime(4);
+    check(sys.findItem(1).status === ITEM_OPEN, '第 104 分鐘仍進行中');
+    sys.advanceTime(1);
+    check(sys.findItem(1).status !== ITEM_OPEN, '第 105 分鐘結標');
+    eq(0, sys.upcomingItems(8).size(), '不在列表中');
+    eq(23, sys.findItem(1).bidHeap.top().amount, '最高價 23');
+});
+
+test('延長結標後 AVL 樹順序仍正確：upcomingItems、itemsEndingBetween、同時刻依 id、一起結標', () => {
+    const sys = new AuctionSystem();
+    sys.registerUser('s');
+    sys.registerUser('b');
+    sys.listItem('s', 'a', 'd', 10, 1, 100);   // 1：第 100 分鐘
+    sys.listItem('s', 'b', 'd', 10, 1, 98);    // 2：第 98 分鐘
+    sys.listItem('s', 'c', 'd', 10, 1, 102);   // 3：第 102 分鐘
+    sys.advanceTime(97);
+    check(sys.placeBid('b', 2, 10).ok, '商品 2 出價');
+    eq(102, sys.findItem(2).endTime, '2 延長為 102');
+    eq('1,2,3', toJsArray(sys.upcomingItems(8)).join(','), '順序（102 同時刻依 id）');
+    check(sys.placeBid('b', 1, 10).ok, '商品 1 出價');
+    eq(102, sys.findItem(1).endTime, '1 延長為 102');
+    eq('1,2,3', toJsArray(sys.upcomingItems(8)).join(','), '三件同一時刻');
+    eq(3, sys.itemsEndingBetween(102, 102).size(), '範圍查詢 102');
+    eq(0, sys.itemsEndingBetween(98, 101).size(), '範圍查詢 98..101 沒有');
+    sys.advanceTime(4);
+    eq(3, sys.upcomingItems(8).size(), '第 101 分鐘都還沒結標');
+    sys.advanceToNextEnd();
+    eq(102, sys.now(), '跳到第 102 分鐘');
+    eq(0, sys.upcomingItems(8).size(), '全部結標');
+    eq(3, sys.lastClosedItems().size(), '一起結標 3 件');
+});
+
+test('隨機出價／撤標／快轉：與暴力解（只記 endTime 並照規則推算）逐步比對，列表順序正確', () => {
+    const rng = new SimpleRandom(61);
+    const sys = new AuctionSystem();
+    sys.registerUser('s');
+    sys.registerUser('a');
+    sys.registerUser('b');
+    const itemCount = 12;
+    const modelEnd = [];
+    const modelOpen = [];
+    for (let i = 0; i < itemCount; i++) {
+        const duration = 20 + rng.next(60);
+        sys.listItem('s', 'item', 'd', 10, 1, duration);
+        modelEnd.push(duration);
+        modelOpen.push(true);
+    }
+    let now = 0;
+    for (let step = 0; step < 4000; step++) {
+        const action = rng.next(10);
+        if (action < 2) {
+            const minutes = 1 + rng.next(3);
+            sys.advanceTime(minutes);
+            now += minutes;
+            for (let i = 0; i < itemCount; i++) {
+                if (modelOpen[i] && modelEnd[i] <= now) modelOpen[i] = false;
+            }
+        } else {
+            const index = rng.next(itemCount);
+            const itemId = index + 1;
+            const user = rng.next(2) === 0 ? 'a' : 'b';
+            const isCancel = action >= 8;
+            let hasBid = false;
+            if (isCancel) {
+                const mine = sys.findItem(itemId).activeBidsOf.find(user);
+                hasBid = mine !== null && !mine.empty();
+            }
+            const r = isCancel ? sys.cancelBid(user, itemId)
+                : sys.placeBid(user, itemId, AuctionSystem.minNextBid(sys.findItem(itemId)));
+            const open = modelOpen[index] && modelEnd[index] > now;
+            const remaining = modelEnd[index] - now;
+            if (isCancel) {
+                eq(open && hasBid && remaining > CANCEL_LOCK_MINUTES, r.ok, '撤標結果');
+            } else {
+                eq(open, r.ok, '出價結果');
+                if (open && remaining < SOFT_CLOSE_WINDOW) modelEnd[index] = now + SOFT_CLOSE_WINDOW;
+            }
+            eq(modelEnd[index], sys.findItem(itemId).endTime, 'endTime');
+        }
+        if (step % 40 === 0) {
+            const order = toJsArray(sys.upcomingItems(0));
+            const expected = [];
+            for (let i = 0; i < itemCount; i++) if (modelOpen[i]) expected.push([modelEnd[i], i + 1]);
+            expected.sort((x, y) => (x[0] - y[0]) || (x[1] - y[1]));
+            eq(expected.map((e) => e[1]).join(','), order.join(','), '即將結標順序');
+        }
+    }
+});
+
+test('延長後存檔／讀檔：endTime 保留、存檔逐位元組相同、讀檔後在延長後的時間結標', () => {
+    const sys = p6Setup();
+    sys.advanceTime(97);
+    check(sys.placeBid('b', 1, 20).ok, '出價（延長為 102）');
+    const text = sys.saveToString();
+    const loaded = new AuctionSystem();
+    check(loaded.loadFromString(text).ok, '讀檔');
+    eq(text, loaded.saveToString(), '存檔相同');
+    eq(102, loaded.findItem(1).endTime, 'endTime');
+    loaded.advanceTime(4);
+    check(loaded.findItem(1).status === ITEM_OPEN, '第 101 分鐘進行中');
+    check(!loaded.cancelBid('b', 1).ok, '在鎖定時間內不可撤標');
+    loaded.advanceTime(1);
+    check(loaded.findItem(1).status !== ITEM_OPEN, '第 102 分鐘結標');
 });
 
 // ---------------------------------------------------------------- 結果

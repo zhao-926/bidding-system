@@ -37,10 +37,10 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | F3 依 ID 查商品 | HashTable.find | O(1) 平均 |
 | F4 關鍵字搜尋 | 標題倒排索引（HashTable：字元 unigram／bigram → 商品位置 DynArray）取交集，再對候選做子字串比對 | O(t·log n + c·m)，c = 最短 posting list 長度（問題 3 改善前為 O(n·m)；空關鍵字＝全部列出仍 O(n)） |
 | F2 刊登商品（索引部分） | titleIndex_.addPosting（每個字元一筆 unigram、相鄰兩字元一筆 bigram） | O(L) 平均，L = 標題長度 |
-| F5 出價 | MaxHeap.push + LinkedList.pushFront + HashTable（biddingSet、有效出價索引） | O(log n) |
+| F5 出價 | MaxHeap.push + LinkedList.pushFront + HashTable（biddingSet、有效出價索引）；結標前不到 W 分鐘出價時另加 AVLTree.remove + insert（自動延長結標，問題 6） | O(log n) |
 | F6 查最高出價 | MaxHeap.top | O(1) |
 | F7 查出價歷史 | LinkedList 走訪 | O(m) |
-| F8 撤回出價 | HashTable（有效出價索引，取自己最新的）+ MaxHeap.removeById | O(log n)（問題 4 改善前為 O(m + log n)） |
+| F8 撤回出價 | 先 O(1) 檢查「結標前 N 分鐘內不可撤標」（問題 6）；HashTable（有效出價索引，取自己最新的）+ MaxHeap.removeById | O(log n)（問題 4 改善前為 O(m + log n)） |
 | F9 即將結標列表 | AVLTree.inorderWhile（取到 maxCount 件就提早停止） | O(log n + k)（問題 2 改善前為 O(n)） |
 | F10 時段範圍查詢 | AVLTree.rangeQuery | O(log n + k) |
 | F11 結標 | AVLTree.popMin（每件）+ MaxHeap.top | O(k log n)（k 件到期，問題 1 改善前最差 O(k·n)） |
@@ -82,6 +82,9 @@ O(n log n) 且**穩定**：價格相同的商品會維持原本的刊登順序�
 
 **Heap 位置表用雜湊表的常數成本（問題 5：已改善）。**
 `MaxHeap::removeById` 需要「bidId → 在陣列中的位置」，原本用 `HashTable<int,int>`，每次 sift 交換都要更新兩筆（雜湊＋走鏈）。bidId 是從 1 開始的連續流水號，所以改成**以 bidId 直接定址的陣列**（`DynArray<int>`，-1 表示不在堆中）：查位置與更新位置都是真正的 O(1)、沒有雜湊與鏈。因為 bidId 全系統唯一，`AuctionSystem` 只建一張全域的 `bidPositions_`，所有商品的 Heap 透過 `useSharedPositions` 共用（若每件商品各一張，100,000 件商品就會浪費 100,000 張稀疏陣列）。取捨：位置表大小隨「最大 bidId」成長（約 4 bytes × 出價筆數），所以 bidId 上限設為 `MAX_BID_ID = 10,000,000`（超過時出價回報「已達上限」；讀檔遇到範圍外或重複的出價編號則回報錯誤，不會 crash）。實測（n = 100,000）：push 11.729 → 3.288 ms（3.6x）、pop 26.935 → 9.934 ms（2.7x）、removeById 8.267 → 2.705 ms（3.1x）；與 `std::priority_queue` 的差距由 4.7～5.3 倍縮到 1.3～2.0 倍。
+
+**撤標漏洞與最後一刻搶標（問題 6：規則＋自動延長結標，已改善）。**
+這題不是效能問題，而是拍賣規則的漏洞。(A) `cancelBid` 原本到結標前一刻都能撤標：先出低價、再用同夥出超高價嚇跑別人、最後一刻撤回高價，就能用低價得標（bid shielding）。現在剩餘時間 `endTime − now <= CANCEL_LOCK_MINUTES`（N = 10 模擬分鐘，含剛好 10 分鐘）就拒絕撤標並回報明確訊息，判斷只是 O(1) 的比較。(B) 結標時間固定（hard close）時，最後一刻出價的人別人來不及回應（sniping）。現在出價時若剩餘時間 `< SOFT_CLOSE_WINDOW`（W = 5 分鐘，剛好 5 分鐘不延長），就把結標時間改為 `now + W`（一定比原本晚，延長不會縮短結標時間）。結標時間是 AVL 樹的 key，**不能直接改**，否則樹的順序會壞掉：必須 `remove(舊 key)` → 更新 `item.endTime` → `insert(新 key)`，額外 O(log n)（AVL 保證最差也是 O(log n)，所以問題 1 是這題的前提）；因為每次延長都會重新計算 `now + W`，可以連續延長多次。兩個常數在 C++ 與 JS 兩版同名同值（`AuctionSystem::CANCEL_LOCK_MINUTES`／`SOFT_CLOSE_WINDOW`）。存檔格式不變（`endTime` 本來就有存），讀檔後以延長後的時間結標；範例資料沒有出價落在最後 5 分鐘、撤標也在結標前很久（商品 3 於第 45 分鐘撤標，第 180 分鐘結標），所以範例資料與 `data/sample.txt` 都沒有改變。取捨：延長結標讓「結標時間」不再是刊登時就能確定的值，所以商品的結標時間要以 `item.endTime`（現值）為準，不要快取。
 
 **撤標的 O(m)（問題 4：已改善）。**
 原本找「自己最新的有效出價」要由新到舊掃描歷史（O(m)）。現在每件商品多一個 `activeBidsOf`（HashTable：使用者名稱 → 該使用者有效出價的堆疊，存指向歷史節點 `Bid` 的指標），撤標取堆疊最後一個，O(1) 平均 + Heap 刪除 O(log n)；出價時另用 `User::biddingSet`（HashTable 集合）取代 `DynArray::contains` 的 O(k) 判斷。兩個索引都**不存檔**，讀檔時隨出價重播重建，所以存檔格式不變。實測（`make bench`）：單一商品 100,000 筆出價、1,000 人撤標由 ≈ 489 ms 降到 ≈ 0.4 ms。

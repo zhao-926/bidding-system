@@ -56,6 +56,12 @@ enum SortField {
 
 class AuctionSystem {
 public:
+    // 【問題 6】拍賣規則常數（單位：模擬分鐘；JS 版同名同值）
+    // 結標前 CANCEL_LOCK_MINUTES 分鐘內（剩餘時間 <= N）不可撤標：防止「先出高價嚇跑別人、最後一刻撤回」的 bid shielding
+    static constexpr int CANCEL_LOCK_MINUTES = 10;
+    // 出價時剩餘時間 < SOFT_CLOSE_WINDOW 分鐘，結標時間就延長為「出價時間 + SOFT_CLOSE_WINDOW」：防止最後一刻搶標（sniping）
+    static constexpr int SOFT_CLOSE_WINDOW = 5;
+
     AuctionSystem();
 
     // 不允許複製（內含 AVLTree）
@@ -120,6 +126,8 @@ public:
 
     // F5：出價。規則：商品須為 OPEN 且未過結標時間；賣家不能出價；
     //     第一筆 >= 起標價；之後 >= 目前最高價 + 最小加價。成功時 Result.id = bidId
+    //     【問題 6】自動延長結標：出價時剩餘時間 < SOFT_CLOSE_WINDOW，endTime 延長為 now + SOFT_CLOSE_WINDOW
+    //     （AVL 樹先 remove 舊 key、再 insert 新 key；額外 O(log n)）
     // O(log n)（n = 該商品有效出價數；Heap 插入 O(log n)、歷史 pushFront O(1)、
     //          「是否出價過」與有效出價索引都是 Hash Table，O(1) average）
     Result placeBid(const std::string& bidder, int itemId, long long amount);

@@ -5,7 +5,7 @@
 // 注意：資料結構的限制（不准用 Map/Set/sort 等）只針對 js/core/；這裡是介面程式，可以自由使用 JS。
 
 import {
-    AuctionSystem, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE,
+    AuctionSystem, CANCEL_LOCK_MINUTES, SOFT_CLOSE_WINDOW, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE,
 } from './js/core/AuctionSystem.js';
 import { ITEM_OPEN } from './js/core/Models.js';
 
@@ -33,7 +33,7 @@ const OPS = {
     switchUser: ['切換使用者', 'HashTable.find', 'O(1) 平均'],
     list: ['刊登商品', 'HashTable.insert + AVL.insert（旋轉維持平衡）＋ 標題倒排索引', 'O(log n + L) 平均'],
     bid: ['出價', 'MaxHeap.push + LinkedList.pushFront ＋ HashTable（是否出價過、有效出價索引）', 'O(log n)'],
-    cancel: ['撤回出價', 'HashTable 取出自己最新的有效出價 ＋ MaxHeap.removeById', 'O(log n)'],
+    cancel: ['撤回出價', 'HashTable 取出自己最新的有效出價 ＋ MaxHeap.removeById（結標前 10 分鐘內不可撤）', 'O(log n)'],
     advance: ['時鐘快轉／自動結標', 'AVL.popMin（每件）＋ 堆頂決定得標者', 'O(k log n)'],
     search: ['關鍵字搜尋', '標題倒排索引（bigram／unigram）取交集＋子字串驗證', 'O(c·m)，c = 候選數'],
     sort: ['商品排序', 'sortedSearch：先過濾、再對符合的 k 件 mergeSort（穩定）', 'O(k log k)'],
@@ -296,6 +296,8 @@ function renderDetail() {
                 (hasActive ? '<button type="button" class="btn btn-danger" data-action="cancel-bid" data-id="' + item.itemId + '">撤回我的最新出價</button>' : '') +
                 '<span class="note">最低可出價 <strong>' + money(min) + '</strong> 元' +
                 (top ? '（最高價 ' + money(top.amount) + ' ＋ 最小加價 ' + money(item.minIncrement) + '）' : '（起標價）') + '</span>' +
+                '<span class="note">規則：結標前 ' + CANCEL_LOCK_MINUTES + ' 分鐘內不可撤回出價；結標前不到 ' + SOFT_CLOSE_WINDOW +
+                ' 分鐘出價，結標時間會自動延長為出價時間＋' + SOFT_CLOSE_WINDOW + ' 分鐘。</span>' +
                 '</form>';
         }
     } else {
@@ -476,7 +478,7 @@ function renderDS() {
         '<section class="panel"><h2>Max-Heap：每件商品的有效出價 <span class="tag">堆頂 = 目前最高價</span></h2>' +
         '<p><label class="field-inline" for="heapSelect">選擇商品　</label><select id="heapSelect">' + options + '</select></p>' +
         (heapItem ? heapSvg(heapItem) : '<div class="empty">沒有商品</div>') +
-        '<p class="note">金額高者在上；同價時「時間早者優先」。撤標時用 HashTable 記錄的「出價 → 陣列位置」直接找到並刪除。</p></section>' +
+        '<p class="note">金額高者在上；同價時「時間早者優先」。撤標時用「出價編號 → 陣列位置」的位置表（陣列直接定址）直接找到並刪除。</p></section>' +
         '<section class="panel"><h2>Hash Table：商品 ID → 商品 <span class="tag">separate chaining</span></h2>' + hashView() + '</section>' +
         '<section class="panel"><h2>AVL 樹：進行中商品（依結標時間） <span class="tag">自平衡</span></h2>' + bstView() + '</section>' +
         '<section class="panel"><h2>各功能的資料結構與時間複雜度</h2>' + complexityTable() + '</section>' +

@@ -30,6 +30,12 @@ export const SORT_BY_PRICE = 0;        // 目前價格（無人出價則為起�
 export const SORT_BY_BID_COUNT = 1;    // 有效出價數
 export const SORT_BY_END_TIME = 2;     // 結標時間
 
+// 【問題 6】拍賣規則常數（單位：模擬分鐘；C++ 版 AuctionSystem::CANCEL_LOCK_MINUTES／SOFT_CLOSE_WINDOW 同名同值）
+// 結標前 CANCEL_LOCK_MINUTES 分鐘內（剩餘時間 <= N）不可撤標：防止「先出高價嚇跑別人、最後一刻撤回」的 bid shielding
+export const CANCEL_LOCK_MINUTES = 10;
+// 出價時剩餘時間 < SOFT_CLOSE_WINDOW 分鐘，結標時間就延長為「出價時間 + SOFT_CLOSE_WINDOW」：防止最後一刻搶標（sniping）
+export const SOFT_CLOSE_WINDOW = 5;
+
 const MAX_ITEM_ID = 2147483647;        // 範圍查詢的上界用
 const MAX_BID_ID = 10000000;           // 出價編號上限（位置表是陣列，編號不能無限大）
 
@@ -523,6 +529,8 @@ export class AuctionSystem {
     // F5：出價。規則：商品須為 OPEN 且未過結標時間；賣家不能出價；
     //     第一筆 >= 起標價；之後 >= 目前最高價 + 最小加價。成功時 result.id = bidId
     // O(log n)（Heap 插入 O(log n)，位置表是陣列存取；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
+    // 【問題 6】自動延長結標（soft close）：若出價時距離結標不到 SOFT_CLOSE_WINDOW 分鐘，結標時間延長為 now + SOFT_CLOSE_WINDOW。
+    //   結標時間是 AVL 樹的 key，不能直接改：必須 remove(舊 key) → 更新 endTime → insert(新 key)，額外 O(log n)
     placeBid(bidder, itemId, amount) {
         const user = this._users.find(bidder);
         if (user === null) {
@@ -568,11 +576,21 @@ export class AuctionSystem {
         item.bidHistory.pushFront(bid);   // Linked List：歷史（新的放最前面）
         indexActiveBid(item, bid);        // 有效出價索引（Hash Table），O(1) average
         noteBidding(user, itemId);        // biddingSet（Hash Table）判斷是否出價過，O(1) average
-        return success('出價成功：' + amount + ' 元', bid.bidId);
+
+        let message = '出價成功：' + amount + ' 元';
+        if (item.endTime - this._now < SOFT_CLOSE_WINDOW) {
+            // 最後 SOFT_CLOSE_WINDOW 分鐘內出價：把結標時間延後到 now + SOFT_CLOSE_WINDOW（一定比舊的結標時間晚）
+            this._endTimeTree.remove(new ItemKey(item.endTime, item.itemId));   // 先用舊 key 刪除
+            item.endTime = this._now + SOFT_CLOSE_WINDOW;                       // 再更新結標時間
+            this._endTimeTree.insert(new ItemKey(item.endTime, item.itemId), item.itemId);   // 最後用新 key 插入
+            message += '；結標前 ' + SOFT_CLOSE_WINDOW + ' 分鐘內出價，已自動延長結標至第 ' + item.endTime + ' 分鐘';
+        }
+        return success(message, bid.bidId);
     }
 
     // F8：撤回自己在該商品「最新一筆有效出價」；商品須仍為 OPEN
     // O(log n)（有效出價索引 O(1) average；Heap 任意刪除 O(log n)）
+    // 【問題 6】結標前 CANCEL_LOCK_MINUTES 分鐘內（含剛好 N 分鐘）不可撤標，防止 bid shielding；判斷只是 O(1) 的比較
     // 【問題 4 改善】原本是 O(m + log n)：要由新到舊翻整份歷史（m = 歷史筆數）
     cancelBid(bidder, itemId) {
         if (!this._users.contains(bidder)) {
@@ -584,6 +602,10 @@ export class AuctionSystem {
         }
         if (item.status !== ITEM_OPEN || this._now >= item.endTime) {
             return fail('此商品已結標，無法撤回出價');
+        }
+        if (item.endTime - this._now <= CANCEL_LOCK_MINUTES) {
+            return fail('結標前 ' + CANCEL_LOCK_MINUTES + ' 分鐘內不可撤回出價（此商品第 ' + item.endTime +
+                ' 分鐘結標，目前第 ' + this._now + ' 分鐘）');
         }
         // 有效出價索引：這位使用者在此商品的有效出價堆疊，最後一個就是最新的（O(1) average，不用翻歷史）
         const myBids = item.activeBidsOf.find(bidder);

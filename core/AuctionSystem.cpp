@@ -421,6 +421,8 @@ long long AuctionSystem::minNextBid(const Item& item) {
 // ======================================================================
 
 // O(log n)（Heap 插入 O(log n)，位置表是陣列存取；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
+// 【問題 6】自動延長結標（soft close）：若出價時距離結標不到 SOFT_CLOSE_WINDOW 分鐘，結標時間延長為 now_ + SOFT_CLOSE_WINDOW。
+//   結標時間是 AVL 樹的 key，不能直接改：必須 remove(舊 key) → 更新 endTime → insert(新 key)，額外 O(log n)
 Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long amount) {
     User* user = users_.find(bidder);
     if (user == nullptr) {
@@ -464,10 +466,21 @@ Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long 
     item->bidHistory.pushFront(bid);  // Linked List：歷史（新的放最前面）
     indexActiveBid(*item, item->bidHistory.front());   // 有效出價索引（Hash Table），O(1) average
     noteBidding(*user, itemId);       // biddingSet（Hash Table）判斷是否出價過，O(1) average
-    return Result::success("出價成功：" + std::to_string(amount) + " 元", bid.bidId);
+
+    std::string message = "出價成功：" + std::to_string(amount) + " 元";
+    if (item->endTime - now_ < SOFT_CLOSE_WINDOW) {
+        // 最後 SOFT_CLOSE_WINDOW 分鐘內出價：把結標時間延後到 now_ + SOFT_CLOSE_WINDOW（一定比舊的結標時間晚）
+        endTimeTree_.remove(ItemKey(item->endTime, item->itemId));   // 先用舊 key 刪除
+        item->endTime = now_ + SOFT_CLOSE_WINDOW;                    // 再更新結標時間
+        endTimeTree_.insert(ItemKey(item->endTime, item->itemId), item->itemId);   // 最後用新 key 插入
+        message += "；結標前 " + std::to_string(SOFT_CLOSE_WINDOW) + " 分鐘內出價，已自動延長結標至第 " +
+                   std::to_string(item->endTime) + " 分鐘";
+    }
+    return Result::success(message, bid.bidId);
 }
 
 // O(log n)（有效出價索引 O(1) average + Heap 任意刪除 O(log n)；改善前是 O(m + log n)）
+// 【問題 6】結標前 CANCEL_LOCK_MINUTES 分鐘內（含剛好 N 分鐘）不可撤標，防止 bid shielding；判斷只是 O(1) 的比較
 Result AuctionSystem::cancelBid(const std::string& bidder, int itemId) {
     if (!users_.contains(bidder)) {
         return Result::fail("找不到使用者「" + bidder + "」");
@@ -478,6 +491,10 @@ Result AuctionSystem::cancelBid(const std::string& bidder, int itemId) {
     }
     if (item->status != Item::OPEN || now_ >= item->endTime) {
         return Result::fail("此商品已結標，無法撤回出價");
+    }
+    if (item->endTime - now_ <= CANCEL_LOCK_MINUTES) {
+        return Result::fail("結標前 " + std::to_string(CANCEL_LOCK_MINUTES) + " 分鐘內不可撤回出價（此商品第 " +
+                            std::to_string(item->endTime) + " 分鐘結標，目前第 " + std::to_string(now_) + " 分鐘）");
     }
     // 有效出價索引：這位使用者在此商品的有效出價堆疊，最後一個就是最新的（O(1) average，不用翻歷史）
     DynArray<Bid*>* myBids = item->activeBidsOf.find(bidder);
