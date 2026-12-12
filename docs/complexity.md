@@ -33,10 +33,10 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | F2 刊登商品 | HashTable.insert + BST.insert | O(log n) 平均 |
 | F3 依 ID 查商品 | HashTable.find | O(1) 平均 |
 | F4 關鍵字搜尋 | DynArray 線性掃描（每件商品比對標題） | O(n·m)（取捨案例，見下） |
-| F5 出價 | MaxHeap.push + LinkedList.pushFront | O(log n) |
+| F5 出價 | MaxHeap.push + LinkedList.pushFront + HashTable（biddingSet、有效出價索引） | O(log n) |
 | F6 查最高出價 | MaxHeap.top | O(1) |
 | F7 查出價歷史 | LinkedList 走訪 | O(m) |
-| F8 撤回出價 | LinkedList.find（找自己最新的）+ MaxHeap.removeById | O(m + log n) |
+| F8 撤回出價 | HashTable（有效出價索引，取自己最新的）+ MaxHeap.removeById | O(log n)（問題 4 改善前為 O(m + log n)） |
 | F9 即將結標列表 | BST.inorder | O(n) |
 | F10 時段範圍查詢 | BST.rangeQuery | O(log n + k) |
 | F11 結標 | BST.popMin（每件）+ MaxHeap.top | O(k log n)（k 件到期） |
@@ -72,8 +72,8 @@ O(n log n) 且**穩定**：價格相同的商品會維持原本的刊登順序�
 **Hash Table 的最差情況與 rehash。**
 所有 key 碰撞在同一個 bucket 時會退化成 O(n)；我們用負載因子 0.75 的 rehash 讓鏈保持很短（實測最長鏈通常只有 2–3）。單次 rehash 是 O(n)，但容量每次翻倍，所以攤銷後每次插入仍是 O(1)。
 
-**撤標的 O(m)。**
-找「自己最新的有效出價」需要由新到舊掃描歷史（O(m)）；實際上通常在前幾筆就找到。若 m 很大，可以在 User 裡記錄「每件商品的最新有效出價 ID」。
+**撤標的 O(m)（問題 4：已改善）。**
+原本找「自己最新的有效出價」要由新到舊掃描歷史（O(m)）。現在每件商品多一個 `activeBidsOf`（HashTable：使用者名稱 → 該使用者有效出價的堆疊，存指向歷史節點 `Bid` 的指標），撤標取堆疊最後一個，O(1) 平均 + Heap 刪除 O(log n)；出價時另用 `User::biddingSet`（HashTable 集合）取代 `DynArray::contains` 的 O(k) 判斷。兩個索引都**不存檔**，讀檔時隨出價重播重建，所以存檔格式不變。實測（`make bench`）：單一商品 100,000 筆出價、1,000 人撤標由 ≈ 489 ms 降到 ≈ 0.4 ms。
 
 ## 5. 效能對照摘要（自刻 vs STL）
 

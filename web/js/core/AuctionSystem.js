@@ -156,6 +156,26 @@ function sortValue(item, field) {
     return item.endTime;
 }
 
+// 把一筆「有效」出價（bidHistory 節點內的 Bid）記進該商品的有效出價索引（問題 4 例子 B）
+// O(1) average（HashTable 查詢／插入 + DynArray pushBack）
+function indexActiveBid(item, bid) {
+    let stack = item.activeBidsOf.find(bid.bidder);
+    if (stack === null) {
+        stack = new DynArray();
+        item.activeBidsOf.insert(bid.bidder, stack);
+    }
+    stack.pushBack(bid);
+}
+
+// 記錄「這位使用者出價過這件商品」：第一次才加進 biddingItems（問題 4 例子 A）
+// O(1) average（原本是 DynArray.contains 的 O(k)）
+function noteBidding(user, itemId) {
+    if (!user.biddingSet.contains(itemId)) {
+        user.biddingSet.insert(itemId, true);
+        user.biddingItems.pushBack(itemId);
+    }
+}
+
 // ======================================================================
 // 範例資料（與 C++ 版完全相同）
 // ======================================================================
@@ -350,7 +370,7 @@ export class AuctionSystem {
 
     // F5：出價。規則：商品須為 OPEN 且未過結標時間；賣家不能出價；
     //     第一筆 >= 起標價；之後 >= 目前最高價 + 最小加價。成功時 result.id = bidId
-    // O(log n)（Heap 插入 O(log n)、歷史 pushFront O(1)）
+    // O(log n)（Heap 插入 O(log n)、歷史 pushFront O(1)、兩個雜湊索引 O(1) average）
     placeBid(bidder, itemId, amount) {
         const user = this._users.find(bidder);
         if (user === null) {
@@ -391,14 +411,14 @@ export class AuctionSystem {
 
         item.bidHeap.push(bid);           // Max-Heap：維護最高價
         item.bidHistory.pushFront(bid);   // Linked List：歷史（新的放最前面）
-        if (!user.biddingItems.contains(itemId)) {
-            user.biddingItems.pushBack(itemId);
-        }
+        indexActiveBid(item, bid);        // 有效出價索引（Hash Table），O(1) average
+        noteBidding(user, itemId);        // biddingSet（Hash Table）判斷是否出價過，O(1) average
         return success('出價成功：' + amount + ' 元', bid.bidId);
     }
 
     // F8：撤回自己在該商品「最新一筆有效出價」；商品須仍為 OPEN
-    // O(m + log n)（m = 歷史筆數；Heap 任意刪除 O(log n)）
+    // O(log n)（有效出價索引 O(1) average；Heap 任意刪除 O(log n)）
+    // 【問題 4 改善】原本是 O(m + log n)：要由新到舊翻整份歷史（m = 歷史筆數）
     cancelBid(bidder, itemId) {
         if (!this._users.contains(bidder)) {
             return fail('找不到使用者「' + bidder + '」');
@@ -410,13 +430,15 @@ export class AuctionSystem {
         if (item.status !== ITEM_OPEN || this._now >= item.endTime) {
             return fail('此商品已結標，無法撤回出價');
         }
-        // 歷史是「由新到舊」，所以第一個符合的就是這位使用者最新的有效出價
-        const myLatest = item.bidHistory.find((b) => b.active && b.bidder === bidder);
-        if (myLatest === null) {
+        // 有效出價索引：這位使用者在此商品的有效出價堆疊，最後一個就是最新的（O(1) average，不用翻歷史）
+        const myBids = item.activeBidsOf.find(bidder);
+        if (myBids === null || myBids.empty()) {
             return fail('您在此商品上沒有可以撤回的有效出價');
         }
+        const myLatest = myBids.back();
+        myBids.popBack();
         const cancelledAmount = myLatest.amount;
-        item.bidHeap.removeById(myLatest.bidId);    // Max-Heap：任意刪除
+        item.bidHeap.removeById(myLatest.bidId);    // Max-Heap：任意刪除 O(log n)
         myLatest.active = false;                    // 歷史保留，只是標記為已撤標
 
         let message = '已撤回出價 ' + cancelledAmount + ' 元';
@@ -696,12 +718,13 @@ export class AuctionSystem {
                 if (item === null) return fail(where + ' 出價的商品不存在');
                 if (user === null) return fail(where + ' 出價者不存在');
                 item.bidHistory.pushFront(bid);
-                if (bid.active && !item.bidHeap.push(bid)) {
-                    return fail(where + ' 出價編號重複');
+                if (bid.active) {
+                    if (!item.bidHeap.push(bid)) {
+                        return fail(where + ' 出價編號重複');
+                    }
+                    indexActiveBid(item, bid);                  // 重建有效出價索引（存檔裡沒有它）
                 }
-                if (!user.biddingItems.contains(bid.itemId)) {
-                    user.biddingItems.pushBack(bid.itemId);
-                }
+                noteBidding(user, bid.itemId);                  // 重建 biddingSet
             } else {
                 return fail(where + ' 無法辨識：' + line);
             }

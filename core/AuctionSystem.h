@@ -111,11 +111,13 @@ public:
 
     // F5：出價。規則：商品須為 OPEN 且未過結標時間；賣家不能出價；
     //     第一筆 >= 起標價；之後 >= 目前最高價 + 最小加價。成功時 Result.id = bidId
-    // O(log n)（n = 該商品有效出價數；Heap 插入 O(log n)、歷史 pushFront O(1)）
+    // O(log n)（n = 該商品有效出價數；Heap 插入 O(log n)、歷史 pushFront O(1)、
+    //          「是否出價過」與有效出價索引都是 Hash Table，O(1) average）
     Result placeBid(const std::string& bidder, int itemId, long long amount);
 
     // F8：撤回自己在該商品「最新一筆有效出價」；商品須仍為 OPEN
-    // O(m + log n)（m = 歷史筆數，需由新到舊找到該使用者最新有效出價；Heap 任意刪除 O(log n)）
+    // O(log n)（用 Item::activeBidsOf 以 O(1) average 取得該使用者最新有效出價；Heap 任意刪除 O(log n)）
+    // 【問題 4 改善】原本是 O(m + log n)：要由新到舊翻整份歷史（m = 歷史筆數）
     Result cancelBid(const std::string& bidder, int itemId);
 
     // F6：目前最高出價（看堆頂）；沒有出價或找不到商品回傳 nullptr

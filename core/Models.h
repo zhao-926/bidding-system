@@ -9,6 +9,7 @@
 #include <string>
 
 #include "DynArray.h"
+#include "HashTable.h"
 #include "LinkedList.h"
 #include "MaxHeap.h"
 
@@ -73,6 +74,11 @@ struct Item {
     MaxHeap<Bid> bidHeap;       // 「有效」出價，堆頂 = 目前最高價
     LinkedList<Bid> bidHistory; // 全部出價紀錄（含已撤標），新的插在最前面
 
+    // 【問題 4 例子 B】有效出價索引：使用者名稱 -> 他在此商品「有效出價」的堆疊（最新的在最後）。
+    // 堆疊裡存的是指向 bidHistory 節點內 Bid 的指標（LinkedList 節點位址固定，Item 放進 items_ 之後不再複製），
+    // 撤標時取堆疊最後一個即可，不用再由新到舊翻整份歷史。這個索引不存檔，讀檔時隨出價重播重建。
+    HashTable<std::string, DynArray<Bid*> > activeBidsOf;
+
     Item() : itemId(0), startPrice(0), minIncrement(0), endTime(0), status(OPEN), finalPrice(0) {}
 };
 
@@ -80,7 +86,8 @@ struct Item {
 struct User {
     std::string username;
     DynArray<int> sellingItems;   // 我刊登的商品 ID
-    DynArray<int> biddingItems;   // 我出價過的商品 ID（不重複）
+    DynArray<int> biddingItems;   // 我出價過的商品 ID（不重複，依第一次出價的順序）
+    HashTable<int, bool> biddingSet;   // 【問題 4 例子 A】biddingItems 的雜湊集合：O(1) 判斷「出價過這件商品嗎」。不存檔，讀檔時重建
     DynArray<int> wonItems;       // 我得標的商品 ID
 };
 

@@ -121,6 +121,26 @@ static long long sortValue(const Item& item, SortField field) {
     return item.endTime;
 }
 
+// 把一筆「有效」出價（bidHistory 節點內的 Bid）記進該商品的有效出價索引（問題 4 例子 B）
+// O(1) average（HashTable 查詢／插入 + DynArray pushBack）
+static void indexActiveBid(Item& item, Bid* bid) {
+    DynArray<Bid*>* stack = item.activeBidsOf.find(bid->bidder);
+    if (stack == nullptr) {
+        item.activeBidsOf.insert(bid->bidder, DynArray<Bid*>());
+        stack = item.activeBidsOf.find(bid->bidder);
+    }
+    stack->pushBack(bid);
+}
+
+// 記錄「這位使用者出價過這件商品」：第一次才加進 biddingItems（問題 4 例子 A）
+// O(1) average（原本是 DynArray::contains 的 O(k)）
+static void noteBidding(User& user, int itemId) {
+    if (!user.biddingSet.contains(itemId)) {
+        user.biddingSet.insert(itemId, true);
+        user.biddingItems.pushBack(itemId);
+    }
+}
+
 // ======================================================================
 // 建構、重設
 // ======================================================================
@@ -252,7 +272,7 @@ long long AuctionSystem::minNextBid(const Item& item) {
 // F5、F6、F7、F8 出價
 // ======================================================================
 
-// O(log n)
+// O(log n)（Heap 插入 O(log n)；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
 Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long amount) {
     User* user = users_.find(bidder);
     if (user == nullptr) {
@@ -291,13 +311,12 @@ Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long 
 
     item->bidHeap.push(bid);          // Max-Heap：維護最高價
     item->bidHistory.pushFront(bid);  // Linked List：歷史（新的放最前面）
-    if (!user->biddingItems.contains(itemId)) {
-        user->biddingItems.pushBack(itemId);
-    }
+    indexActiveBid(*item, item->bidHistory.front());   // 有效出價索引（Hash Table），O(1) average
+    noteBidding(*user, itemId);       // biddingSet（Hash Table）判斷是否出價過，O(1) average
     return Result::success("出價成功：" + std::to_string(amount) + " 元", bid.bidId);
 }
 
-// O(m + log n)
+// O(log n)（有效出價索引 O(1) average + Heap 任意刪除 O(log n)；改善前是 O(m + log n)）
 Result AuctionSystem::cancelBid(const std::string& bidder, int itemId) {
     if (!users_.contains(bidder)) {
         return Result::fail("找不到使用者「" + bidder + "」");
@@ -309,14 +328,15 @@ Result AuctionSystem::cancelBid(const std::string& bidder, int itemId) {
     if (item->status != Item::OPEN || now_ >= item->endTime) {
         return Result::fail("此商品已結標，無法撤回出價");
     }
-    // 歷史是「由新到舊」，所以第一個符合的就是這位使用者最新的有效出價
-    Bid* myLatest = item->bidHistory.find(
-        [&bidder](const Bid& b) { return b.active && b.bidder == bidder; });
-    if (myLatest == nullptr) {
+    // 有效出價索引：這位使用者在此商品的有效出價堆疊，最後一個就是最新的（O(1) average，不用翻歷史）
+    DynArray<Bid*>* myBids = item->activeBidsOf.find(bidder);
+    if (myBids == nullptr || myBids->empty()) {
         return Result::fail("您在此商品上沒有可以撤回的有效出價");
     }
+    Bid* myLatest = myBids->back();
+    myBids->popBack();
     long long cancelledAmount = myLatest->amount;
-    item->bidHeap.removeById(myLatest->bidId);   // Max-Heap：任意刪除
+    item->bidHeap.removeById(myLatest->bidId);   // Max-Heap：任意刪除 O(log n)
     myLatest->active = false;                    // 歷史保留，只是標記為已撤標
 
     std::string message = "已撤回出價 " + std::to_string(cancelledAmount) + " 元";
@@ -583,12 +603,13 @@ Result AuctionSystem::loadInto(const std::string& text) {
             if (item == nullptr) return Result::fail(where + " 出價的商品不存在");
             if (user == nullptr) return Result::fail(where + " 出價者不存在");
             item->bidHistory.pushFront(bid);
-            if (bid.active && !item->bidHeap.push(bid)) {
-                return Result::fail(where + " 出價編號重複");
+            if (bid.active) {
+                if (!item->bidHeap.push(bid)) {
+                    return Result::fail(where + " 出價編號重複");
+                }
+                indexActiveBid(*item, item->bidHistory.front());   // 重建有效出價索引（存檔裡沒有它）
             }
-            if (!user->biddingItems.contains(bid.itemId)) {
-                user->biddingItems.pushBack(bid.itemId);
-            }
+            noteBidding(*user, bid.itemId);                        // 重建 biddingSet
         } else {
             return Result::fail(where + " 無法辨識：" + line);
         }

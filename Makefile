@@ -57,6 +57,7 @@ bench: $(BUILD)/bench$(EXE)
 # ---- 網頁（JavaScript 版，無編譯步驟，web/ 就是要部署的內容）----
 test-js:
 	node tests/js/test_core.mjs
+	node tests/js/test_improvements.mjs
 
 web:
 	bash scripts/build_web.sh

@@ -29,6 +29,7 @@
 #include "HashTable.h"
 #include "MaxHeap.h"
 #include "MergeSort.h"
+#include "AuctionSystem.h"
 
 // ---------------------------------------------------------------- 量測工具
 
@@ -169,6 +170,59 @@ static std::vector<int> makeRandomKeys(int n, unsigned seed) {
     }
     return keys;
 }
+
+// ---------------------------------------------------------------- 「發現問題」改善前後對照
+
+// 改善前（legacy 版：把舊做法完整保留在 bench/ 裡）vs 改善後（目前 core/ 的做法）
+struct BeforeAfterRow {
+    std::string label;   // 規模說明，例如「k = 10,000 件商品」
+    double before;       // 改善前（ms）
+    double after;        // 改善後（ms）
+    std::string extra;   // 額外欄位（例如樹高），可為空
+};
+
+struct BeforeAfterTable {
+    std::string title;
+    std::string beforeName;
+    std::string afterName;
+    std::string extraName;   // 空字串代表沒有額外欄位
+    std::string note;        // 表格下方的說明
+    std::vector<BeforeAfterRow> rows;
+};
+
+static std::vector<BeforeAfterTable> g_improveTables;
+
+static BeforeAfterTable& newImproveTable(const std::string& title, const std::string& beforeName,
+                                         const std::string& afterName, const std::string& note,
+                                         const std::string& extraName = "") {
+    BeforeAfterTable table;
+    table.title = title;
+    table.beforeName = beforeName;
+    table.afterName = afterName;
+    table.extraName = extraName;
+    table.note = note;
+    g_improveTables.push_back(table);
+    return g_improveTables.back();
+}
+
+static std::string improveTableToMarkdown(const BeforeAfterTable& t) {
+    std::string md = "### " + t.title + "\n\n";
+    md += "| 規模 | " + t.beforeName + "（ms） | " + t.afterName + "（ms） | 加速倍率（前 / 後） |";
+    md += t.extraName.empty() ? "\n|---|---:|---:|---:|\n" : " " + t.extraName + " |\n|---|---:|---:|---:|---|\n";
+    for (std::size_t i = 0; i < t.rows.size(); i++) {
+        const BeforeAfterRow& r = t.rows[i];
+        double speedup = (r.after > 0) ? r.before / r.after : 0;
+        md += "| " + r.label + " | " + fmt(r.before, "%.3f") + " | " + fmt(r.after, "%.3f") + " | " +
+              fmt(speedup, "%.1f") + "x |";
+        if (!t.extraName.empty()) md += " " + r.extra + " |";
+        md += "\n";
+    }
+    md += "\n";
+    if (!t.note.empty()) md += t.note + "\n\n";
+    return md;
+}
+
+#include "bench_problems.h"
 
 // ---------------------------------------------------------------- 各項對照
 
@@ -398,6 +452,13 @@ static std::string buildReport() {
     }
     md += "\n";
 
+    md += "## 發現問題：改善前後對照\n\n";
+    md += "> 「改善前」是把舊做法原封不動保留在 `bench/bench_problems.h`（legacy）量測，「改善後」是目前 `core/` 的實作；";
+    md += "兩者在同一份資料、同一次執行中量測。每個數字取重複量測的最小值。詳見 `docs/discovered-problems.md`。\n\n";
+    for (std::size_t i = 0; i < g_improveTables.size(); i++) {
+        md += improveTableToMarkdown(g_improveTables[i]);
+    }
+
     md += "## 解讀\n\n";
     md += "- **HashTable**：和 `std::unordered_map` 同為平均 O(1)；n = 100,000 時 insert " +
           describeRatio(lastRatio("HashTable vs unordered_map：insert")) + "、find " +
@@ -435,6 +496,7 @@ int main() {
     benchBST(sizes, sizeCount);
     std::cout << "  mergeSort..." << std::endl;
     benchSort(sizes, sizeCount);
+    benchProblems();
 
     std::string report = buildReport();
     std::cout << std::endl << report;

@@ -3,6 +3,7 @@
 // 金額一律用「元」為單位的整數；時間用「模擬時鐘的分鐘數」。
 
 import { DynArray } from './DynArray.js';
+import { HashTable, hashInt, hashString } from './HashTable.js';
 import { LinkedList } from './LinkedList.js';
 import { MaxHeap } from './MaxHeap.js';
 
@@ -69,6 +70,10 @@ export class Item {
         this.finalPrice = 0;       // 得標價；流標為 0
         this.bidHeap = new MaxHeap();        // 「有效」出價，堆頂 = 目前最高價
         this.bidHistory = new LinkedList();  // 全部出價紀錄（含已撤標），新的插在最前面
+        // 【問題 4 例子 B】有效出價索引：使用者名稱 -> 他在此商品「有效出價」的堆疊（DynArray，最新的在最後）。
+        // 堆疊裡放的是 bidHistory 節點內的 Bid 物件（同一個物件參照），撤標時取最後一個即可，不用翻歷史。
+        // 這個索引不存檔，讀檔時隨出價重播重建。
+        this.activeBidsOf = new HashTable(hashString);
     }
 }
 
@@ -77,7 +82,8 @@ export class User {
     constructor(username) {
         this.username = username;
         this.sellingItems = new DynArray();   // 我刊登的商品 ID
-        this.biddingItems = new DynArray();   // 我出價過的商品 ID（不重複）
+        this.biddingItems = new DynArray();   // 我出價過的商品 ID（不重複，依第一次出價的順序）
+        this.biddingSet = new HashTable(hashInt);   // 【問題 4 例子 A】biddingItems 的雜湊集合：O(1) 判斷出價過沒。不存檔，讀檔時重建
         this.wonItems = new DynArray();       // 我得標的商品 ID
     }
 }

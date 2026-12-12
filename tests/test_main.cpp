@@ -11,6 +11,7 @@ void run_maxheap_tests();
 void run_bst_tests();
 void run_mergesort_tests();
 void run_auction_tests();
+void run_improvement_tests();
 
 int main() {
     std::cout << "== DynArray ==" << std::endl;
@@ -33,6 +34,9 @@ int main() {
 
     std::cout << "== AuctionSystem ==" << std::endl;
     run_auction_tests();
+
+    std::cout << "== 發現問題的改進（問題 1～6）==" << std::endl;
+    run_improvement_tests();
 
     return printTestSummary();
 }
