@@ -4,7 +4,8 @@
 // 共同做法：新做法（web/js/core）與「舊做法／暴力解」隨機比對，結果必須逐筆相同。
 // 測試檔可以自由使用 JS 內建陣列（限制只針對 web/js/core/）。
 
-import { AuctionSystem } from '../../web/js/core/AuctionSystem.js';
+import { AuctionSystem, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE } from '../../web/js/core/AuctionSystem.js';
+import { BST } from '../../web/js/core/BST.js';
 
 // ---------------------------------------------------------------- 極簡測試框架
 
@@ -204,6 +205,119 @@ test('讀檔只重建有效出價的索引', () => {
     check(loaded.cancelBid('bob', id).ok, '撤 100');
     check(!loaded.cancelBid('bob', id).ok, '沒有了');
     check(loaded.highestBid(id) === null, '沒有最高價');
+});
+
+// ======================================================================
+// 問題 2：只要前幾件卻處理全部（提早停止的走訪、先過濾再排序）
+// ======================================================================
+
+console.log('== 問題 2：提早停止走訪、先過濾再排序 ==');
+
+const TITLE_WORDS = ['iPhone', 'ipad', '藍牙', '耳機', '筆電', 'Laptop', '二手', '全新', '書', '課本',
+    'keyboard', '滑鼠', 'MOUSE', '腳踏車', '螢幕', 'Cable', '電風扇', '桌燈'];
+
+function randomTitle(rng) {
+    let title = '';
+    const words = 1 + rng.next(3);
+    for (let i = 0; i < words; i++) {
+        if (i > 0) title += (rng.next(2) === 0) ? ' ' : '';
+        title += TITLE_WORDS[rng.next(TITLE_WORDS.length)];
+    }
+    return title;
+}
+
+// 建立一個有隨機商品、出價、撤標與結標的系統（價格、出價數會大量重複，用來驗證穩定性）
+function buildRandomSystem(seed, itemCount) {
+    const sys = new AuctionSystem();
+    const rng = new SimpleRandom(seed);
+    const users = ['u0', 'u1', 'u2', 'u3', 'u4', 'u5'];
+    for (const u of users) sys.registerUser(u);
+    for (let i = 0; i < itemCount; i++) {
+        const start = 10 + rng.next(4) * 10;
+        sys.listItem(users[rng.next(2)], randomTitle(rng), 'd', start, 5, 5 + rng.next(60));
+    }
+    for (let step = 0; step < itemCount * 3; step++) {
+        const action = rng.next(10);
+        const itemId = 1 + rng.next(itemCount);
+        const user = users[2 + rng.next(4)];
+        if (action < 6) {
+            sys.placeBid(user, itemId, AuctionSystem.minNextBid(sys.findItem(itemId)) + rng.next(3) * 5);
+        } else if (action < 8) {
+            sys.cancelBid(user, itemId);
+        } else if (action < 9) {
+            sys.advanceTime(1 + rng.next(8));
+        }
+    }
+    return sys;
+}
+
+test('BST.inorderWhile：提早停止的中序走訪 == 完整中序走訪的前 k 個', () => {
+    const tree = new BST((a, b) => a < b);
+    const rng = new SimpleRandom(99);
+    for (let i = 0; i < 300; i++) tree.insert(rng.next(1000), i);
+    const all = [];
+    tree.inorder((key) => all.push(key));
+    for (let limit = 0; limit <= all.length + 3; limit++) {
+        const got = [];
+        let calls = 0;
+        tree.inorderWhile((key) => { calls++; got.push(key); return got.length < limit; });
+        const expected = (limit < 1) ? 1 : Math.min(limit, all.length);
+        eq(expected, got.length, 'limit ' + limit + ' 走訪筆數');
+        eq(expected, calls, '沒有多走訪任何節點');
+        for (let i = 0; i < got.length; i++) check(all[i] === got[i], '第 ' + i + ' 個 key');
+    }
+    const empty = new BST((a, b) => a < b);
+    let calls = 0;
+    empty.inorderWhile(() => { calls++; return true; });
+    eq(0, calls, '空樹不呼叫 callback');
+});
+
+test('upcomingItems（提早停止）與舊做法（完整走訪、只留前 maxCount 件）逐筆相同', () => {
+    for (let seed = 1; seed <= 6; seed++) {
+        const sys = buildRandomSystem(seed * 31, 120);
+        const all = toJsArray(sys.itemsEndingBetween(-1000000, 1000000));
+        const counts = [-3, 0, 1, 2, 5, 8, 50, all.length, all.length + 1, 500];
+        for (const maxCount of counts) {
+            const got = toJsArray(sys.upcomingItems(maxCount));
+            const expected = (maxCount <= 0 || maxCount > all.length) ? all.length : maxCount;
+            eq(expected, got.length, 'maxCount ' + maxCount);
+            for (let i = 0; i < got.length; i++) check(all[i] === got[i], 'upcoming 第 ' + i + ' 件');
+        }
+    }
+    eq(0, new AuctionSystem().upcomingItems(8).size(), '空系統');
+});
+
+// 舊做法（app.js 原本的 currentItemIds）：排序「全部」商品，再濾掉不符合關鍵字的
+function legacySortedSearch(sys, keyword, field, ascending, openOnly) {
+    const matches = toJsArray(sys.searchItems(keyword, openOnly));
+    const sorted = toJsArray(sys.sortedItems(field, ascending, openOnly));
+    const allowed = new Set(matches);
+    return sorted.filter((id) => allowed.has(id));
+}
+
+test('sortedSearch 與「排序全部再過濾」逐筆相同（含穩定性、openOnly、升降冪）', () => {
+    const keywords = ['', 'iphone', 'IPHONE', '耳機', '藍牙耳機', 'e', 'book', 'z', '全新', 'mouse', '電'];
+    const fields = [SORT_BY_PRICE, SORT_BY_BID_COUNT, SORT_BY_END_TIME];
+    for (let seed = 1; seed <= 5; seed++) {
+        const sys = buildRandomSystem(seed * 977, 150);
+        let total = 0;
+        for (const keyword of keywords) {
+            for (const field of fields) {
+                for (const ascending of [true, false]) {
+                    for (const openOnly of [false, true]) {
+                        const expected = legacySortedSearch(sys, keyword, field, ascending, openOnly);
+                        const got = toJsArray(sys.sortedSearch(keyword, field, ascending, openOnly));
+                        eq(expected.length, got.length, '筆數 ' + keyword);
+                        for (let i = 0; i < got.length && i < expected.length; i++) {
+                            check(expected[i] === got[i], 'sortedSearch 第 ' + i + ' 筆（' + keyword + '）');
+                        }
+                        total += got.length;
+                    }
+                }
+            }
+        }
+        check(total > 0, '測試真的有東西可比');
+    }
 });
 
 // ---------------------------------------------------------------- 結果

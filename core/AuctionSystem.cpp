@@ -372,13 +372,17 @@ DynArray<Bid> AuctionSystem::bidHistory(int itemId) const {
 // F9、F10 BST 查詢
 // ======================================================================
 
-// O(n)
+// O(h + k)（k = min(maxCount, 進行中商品數)；maxCount <= 0 要全部時為 O(n)）
+// 【問題 2 改善】原本走訪整棵樹 O(n)，回呼只是不再加入結果；現在取到 maxCount 件就提早停止
 DynArray<int> AuctionSystem::upcomingItems(int maxCount) const {
     DynArray<int> result;
-    endTimeTree_.inorder([&result, maxCount](const ItemKey&, const int& itemId) {
-        if (maxCount <= 0 || result.size() < maxCount) {
-            result.pushBack(itemId);
-        }
+    if (maxCount <= 0) {
+        endTimeTree_.inorder([&result](const ItemKey&, const int& itemId) { result.pushBack(itemId); });
+        return result;
+    }
+    endTimeTree_.inorderWhile([&result, maxCount](const ItemKey&, const int& itemId) {
+        result.pushBack(itemId);
+        return result.size() < maxCount;           // 還沒滿就繼續，滿了就停
     });
     return result;
 }
@@ -459,6 +463,17 @@ Result AuctionSystem::advanceToNextEnd() {
 // F12 排序
 // ======================================================================
 
+// 把 ids（依刊登順序）穩定排序：欄位值相同者維持原本的刊登順序
+// O(k log k)，k = ids 的筆數
+void AuctionSystem::sortIds(DynArray<int>& ids, SortField field, bool ascending) const {
+    // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
+    mergeSort(ids, [this, field, ascending](const int& a, const int& b) {
+        long long valueA = sortValue(*items_.find(a), field);
+        long long valueB = sortValue(*items_.find(b), field);
+        return ascending ? (valueA < valueB) : (valueA > valueB);
+    });
+}
+
 // O(n log n)
 DynArray<int> AuctionSystem::sortedItems(SortField field, bool ascending, bool openOnly) const {
     DynArray<int> ids;
@@ -468,12 +483,16 @@ DynArray<int> AuctionSystem::sortedItems(SortField field, bool ascending, bool o
             ids.pushBack(item->itemId);
         }
     }
-    // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
-    mergeSort(ids, [this, field, ascending](const int& a, const int& b) {
-        long long valueA = sortValue(*items_.find(a), field);
-        long long valueB = sortValue(*items_.find(b), field);
-        return ascending ? (valueA < valueB) : (valueA > valueB);
-    });
+    sortIds(ids, field, ascending);
+    return ids;
+}
+
+// O(S + k log k)（S = searchItems 的成本，k = 符合筆數）
+// 【問題 2 改善】先過濾、再只對符合的 k 件排序。穩定排序保證結果與「排序全部再濾掉不符合的」逐筆相同
+DynArray<int> AuctionSystem::sortedSearch(const std::string& keyword, SortField field, bool ascending,
+                                          bool openOnly) const {
+    DynArray<int> ids = searchItems(keyword, openOnly);    // 依刊登順序
+    sortIds(ids, field, ascending);
     return ids;
 }
 

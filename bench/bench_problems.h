@@ -125,6 +125,105 @@ static void benchP4ExampleB() {
 }
 
 // ======================================================================
+// 問題 2：只要前幾件卻處理全部
+// ======================================================================
+
+// 例子 A：「即將結標」只要前 8 件
+//   改善前：inorder 走訪整棵樹，回呼只是不再加入結果（O(n)）
+//   改善後：inorderWhile 取到 8 件就停（O(h + k)）
+static void benchP2ExampleA() {
+    BeforeAfterTable& table = newImproveTable(
+        "問題 2 例子 A：BST 中取「即將結標」前 8 件（每個數字 = 連續查詢 200 次的總時間）",
+        "inorder 走訪全部", "inorderWhile 提早停止",
+        "網頁每次重繪都會呼叫一次 `upcomingItems(8)`。改善前 O(n)，改善後 O(h + 8)。");
+    const int sizes[] = {1000, 10000, 100000};
+    const int queries = 200;
+    for (int s = 0; s < 3; s++) {
+        int n = sizes[s];
+        std::vector<int> keys = makeRandomKeys(n, 5);
+        BST<ItemKey, int> tree;
+        for (int i = 0; i < n; i++) tree.insert(ItemKey(keys[i], i), i);
+        int reps = repsFor(n);
+        double before = bestOfMs(reps, [&] {
+            long long sum = 0;
+            for (int q = 0; q < queries; q++) {
+                DynArray<int> result;
+                tree.inorder([&result](const ItemKey&, const int& itemId) {
+                    if (result.size() < 8) result.pushBack(itemId);
+                });
+                sum += result.size();
+            }
+            g_sink += sum;
+        });
+        double after = bestOfMs(reps, [&] {
+            long long sum = 0;
+            for (int q = 0; q < queries; q++) {
+                DynArray<int> result;
+                tree.inorderWhile([&result](const ItemKey&, const int& itemId) {
+                    result.pushBack(itemId);
+                    return result.size() < 8;
+                });
+                sum += result.size();
+            }
+            g_sink += sum;
+        });
+        table.rows.push_back({"n = " + withCommas(n) + " 件進行中商品", before, after, ""});
+    }
+}
+
+// 例子 B：搜尋＋排序（網頁每次重繪都會做）。n 件商品、關鍵字符合 k 件
+//   改善前：searchItems + sortedItems（排序全部 n 件）+ 濾掉不符合的（O(n log n)）
+//   改善後：sortedSearch（只排序符合的 k 件，O(k log k)）
+static DynArray<int> legacySortedSearch(const AuctionSystem& sys, const std::string& keyword, SortField field,
+                                        bool ascending, bool openOnly) {
+    DynArray<int> matches = sys.searchItems(keyword, openOnly);
+    DynArray<int> sorted = sys.sortedItems(field, ascending, openOnly);
+    std::vector<char> allowed(sys.allItemIds().size() + 2, 0);
+    for (int i = 0; i < matches.size(); i++) allowed[matches.get(i)] = 1;
+    DynArray<int> result;
+    for (int i = 0; i < sorted.size(); i++) {
+        if (allowed[sorted.get(i)]) result.pushBack(sorted.get(i));
+    }
+    return result;
+}
+
+static void benchP2ExampleB() {
+    BeforeAfterTable& table = newImproveTable(
+        "問題 2 例子 B：搜尋＋依價格排序（n 件商品，符合關鍵字 k 件）",
+        "排序全部再過濾", "sortedSearch（先過濾再排序）",
+        "兩者的搜尋（`searchItems`）成本相同；差別是改善前還要對全部 n 件做 Merge Sort。");
+    const int sizes[] = {10000, 100000};
+    const int hits[] = {10, 1000};
+    for (int s = 0; s < 2; s++) {
+        int n = sizes[s];
+        AuctionSystem sys;
+        sys.registerUser("seller");
+        sys.registerUser("buyer");
+        std::mt19937 rng(7);
+        for (int i = 0; i < n; i++) {
+            std::string title = "商品 " + std::to_string(i);
+            for (int h = 0; h < 2; h++) {
+                if (i % (n / hits[h]) == 0) title += (h == 0) ? " rarekey" : " commonkey";   // 兩種關鍵字，符合筆數不同
+            }
+            sys.listItem("seller", title, "d", 1 + static_cast<long long>(rng() % 500), 1, 1 + static_cast<long long>(rng() % 100000));
+        }
+        for (int i = 1; i <= n; i += 3) sys.placeBid("buyer", i, 600 + static_cast<long long>(rng() % 1000));
+        int reps = repsFor(n);
+        for (int h = 0; h < 2; h++) {
+            std::string keyword = (h == 0) ? "rarekey" : "commonkey";
+            int matched = sys.searchItems(keyword, false).size();
+            double before = bestOfMs(reps, [&] {
+                g_sink += legacySortedSearch(sys, keyword, SORT_BY_PRICE, true, false).size();
+            });
+            double after = bestOfMs(reps, [&] {
+                g_sink += sys.sortedSearch(keyword, SORT_BY_PRICE, true, false).size();
+            });
+            table.rows.push_back({"n = " + withCommas(n) + "，k = " + withCommas(matched), before, after, ""});
+        }
+    }
+}
+
+// ======================================================================
 // 進入點：依問題順序執行各項量測
 // ======================================================================
 
@@ -132,4 +231,7 @@ static void benchProblems() {
     std::cout << "  問題 4（雜湊索引）..." << std::endl;
     benchP4ExampleA();
     benchP4ExampleB();
+    std::cout << "  問題 2（提早停止、先過濾再排序）..." << std::endl;
+    benchP2ExampleA();
+    benchP2ExampleB();
 }

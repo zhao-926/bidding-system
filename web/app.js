@@ -153,21 +153,14 @@ function itemCard(item) {
 }
 
 function currentItemIds() {
-    const ids = [];
-    const matches = system.searchItems(state.search, state.openOnly);
     if (state.sort === 'listing') {
-        const all = toArray(matches);
+        const all = toArray(system.searchItems(state.search, state.openOnly));
         if (state.order === 'desc') all.reverse();
         return all;
     }
     const field = state.sort === 'price' ? SORT_BY_PRICE : (state.sort === 'bids' ? SORT_BY_BID_COUNT : SORT_BY_END_TIME);
-    const sorted = system.sortedItems(field, state.order === 'asc', state.openOnly);
-    const allowed = {};
-    for (let i = 0; i < matches.size(); i++) allowed[matches.get(i)] = true;
-    for (let i = 0; i < sorted.size(); i++) {
-        if (allowed[sorted.get(i)]) ids.push(sorted.get(i));
-    }
-    return ids;
+    // 先過濾、再排序：核心的 sortedSearch 只排序符合關鍵字的 k 件（原本是排序全部 n 件再濾掉）
+    return toArray(system.sortedSearch(state.search, field, state.order === 'asc', state.openOnly));
 }
 
 // ---------------------------------------------------------------- 各區塊繪製

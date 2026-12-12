@@ -9,6 +9,7 @@
 #include "test_framework.h"
 #include "test_random.h"
 #include "../core/AuctionSystem.h"
+#include "../core/BST.h"
 
 static bool contains(const std::string& text, const std::string& part) {
     return text.find(part) != std::string::npos;
@@ -238,8 +239,142 @@ static void test_p4_load_rebuilds_only_active() {
     ASSERT_TRUE(loaded.highestBid(id) == nullptr);
 }
 
+// ======================================================================
+// 問題 2：只要前幾件卻處理全部（提早停止的走訪、先過濾再排序）
+// ======================================================================
+
+// 隨機標題用的詞（中英混合、大小寫混合，讓關鍵字有的常見、有的罕見）
+static const char* const TITLE_WORDS[] = {
+    "iPhone", "ipad", "藍牙", "耳機", "筆電", "Laptop", "二手", "全新", "書", "課本",
+    "keyboard", "滑鼠", "MOUSE", "腳踏車", "螢幕", "Cable", "電風扇", "桌燈"
+};
+static const int TITLE_WORD_COUNT = sizeof(TITLE_WORDS) / sizeof(TITLE_WORDS[0]);
+
+static std::string randomTitle(SimpleRandom& rng) {
+    std::string title;
+    int words = 1 + rng.next(3);
+    for (int i = 0; i < words; i++) {
+        if (i > 0) title += (rng.next(2) == 0) ? " " : "";
+        title += TITLE_WORDS[rng.next(TITLE_WORD_COUNT)];
+    }
+    return title;
+}
+
+// 建立一個有隨機商品、出價、撤標與結標的系統（價格、出價數會大量重複，用來驗證穩定性）
+static void buildRandomSystem(AuctionSystem& sys, unsigned long long seed, int itemCount) {
+    SimpleRandom rng(seed);
+    const char* users[] = {"u0", "u1", "u2", "u3", "u4", "u5"};
+    for (int i = 0; i < 6; i++) sys.registerUser(users[i]);
+    for (int i = 0; i < itemCount; i++) {
+        long long start = 10 + rng.next(4) * 10;            // 起標價只有 4 種，價格大量重複
+        sys.listItem(users[rng.next(2)], randomTitle(rng), "d", start, 5, 5 + rng.next(60));
+    }
+    for (int step = 0; step < itemCount * 3; step++) {
+        int action = rng.next(10);
+        int itemId = 1 + rng.next(itemCount);
+        const char* user = users[2 + rng.next(4)];
+        if (action < 6) {
+            const Item* item = sys.findItem(itemId);
+            sys.placeBid(user, itemId, AuctionSystem::minNextBid(*item) + rng.next(3) * 5);
+        } else if (action < 8) {
+            sys.cancelBid(user, itemId);
+        } else if (action < 9) {
+            sys.advanceTime(1 + rng.next(8));
+        }
+    }
+}
+
+// BST：提早停止的中序走訪 == 完整中序走訪的前 k 個
+static void test_p2_bst_inorder_while() {
+    BST<int, int> tree;
+    SimpleRandom rng(99);
+    for (int i = 0; i < 300; i++) tree.insert(rng.next(1000), i);
+    DynArray<int> all;
+    tree.inorder([&all](const int& key, const int&) { all.pushBack(key); });
+    for (int limit = 0; limit <= all.size() + 3; limit++) {
+        DynArray<int> got;
+        int calls = 0;
+        tree.inorderWhile([&](const int& key, const int&) {
+            calls++;
+            got.pushBack(key);
+            return got.size() < limit;                      // limit <= 0 時第一個節點後就停
+        });
+        int expected = (limit < 1) ? 1 : (limit > all.size() ? all.size() : limit);
+        ASSERT_EQ(expected, got.size());
+        ASSERT_EQ(expected, calls);                          // 沒有多走訪任何節點
+        for (int i = 0; i < got.size(); i++) ASSERT_EQ(all.get(i), got.get(i));
+    }
+    BST<int, int> empty;
+    int calls = 0;
+    empty.inorderWhile([&calls](const int&, const int&) { calls++; return true; });
+    ASSERT_EQ(0, calls);
+}
+
+// upcomingItems（提早停止）與舊做法（完整走訪、只留前 maxCount 件）在隨機資料下逐筆相同
+static void test_p2_upcoming_matches_legacy() {
+    for (unsigned long long seed = 1; seed <= 6; seed++) {
+        AuctionSystem sys;
+        buildRandomSystem(sys, seed * 31, 120);
+        // 舊做法等價：走訪整棵樹（用範圍查詢取得全部進行中商品，依結標時間由近到遠）
+        DynArray<int> all = sys.itemsEndingBetween(-1000000, 1000000);
+        int counts[] = {-3, 0, 1, 2, 5, 8, 50, all.size(), all.size() + 1, 500};
+        for (std::size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
+            int maxCount = counts[c];
+            DynArray<int> got = sys.upcomingItems(maxCount);
+            int expected = (maxCount <= 0 || maxCount > all.size()) ? all.size() : maxCount;
+            ASSERT_EQ(expected, got.size());
+            for (int i = 0; i < got.size(); i++) ASSERT_EQ(all.get(i), got.get(i));
+        }
+    }
+    AuctionSystem emptySystem;
+    ASSERT_EQ(0, emptySystem.upcomingItems(8).size());
+}
+
+// 舊做法（app.js 原本的 currentItemIds）：排序「全部」商品，再濾掉不符合關鍵字的
+static DynArray<int> legacySortedSearch(const AuctionSystem& sys, const std::string& keyword, SortField field,
+                                        bool ascending, bool openOnly) {
+    DynArray<int> matches = sys.searchItems(keyword, openOnly);
+    DynArray<int> sorted = sys.sortedItems(field, ascending, openOnly);
+    std::vector<bool> allowed(sys.allItemIds().size() + 2, false);
+    for (int i = 0; i < matches.size(); i++) allowed[matches.get(i)] = true;
+    DynArray<int> result;
+    for (int i = 0; i < sorted.size(); i++) {
+        if (allowed[sorted.get(i)]) result.pushBack(sorted.get(i));
+    }
+    return result;
+}
+
+static void test_p2_sorted_search_matches_legacy() {
+    const char* keywords[] = {"", "iphone", "IPHONE", "耳機", "藍牙耳機", "e", "book", "z", "全新", "mouse", "電"};
+    for (unsigned long long seed = 1; seed <= 5; seed++) {
+        AuctionSystem sys;
+        buildRandomSystem(sys, seed * 977, 150);
+        int total = 0;
+        for (std::size_t k = 0; k < sizeof(keywords) / sizeof(keywords[0]); k++) {
+            for (int f = 0; f < 3; f++) {
+                for (int dir = 0; dir < 2; dir++) {
+                    for (int open = 0; open < 2; open++) {
+                        SortField field = (f == 0) ? SORT_BY_PRICE : (f == 1 ? SORT_BY_BID_COUNT : SORT_BY_END_TIME);
+                        DynArray<int> expected = legacySortedSearch(sys, keywords[k], field, dir == 0, open == 1);
+                        DynArray<int> got = sys.sortedSearch(keywords[k], field, dir == 0, open == 1);
+                        ASSERT_EQ(expected.size(), got.size());
+                        for (int i = 0; i < got.size() && i < expected.size(); i++) {
+                            ASSERT_EQ(expected.get(i), got.get(i));       // 含穩定性：相同值維持刊登順序
+                        }
+                        total += got.size();
+                    }
+                }
+            }
+        }
+        ASSERT_TRUE(total > 0);                              // 確認測試真的有東西可比
+    }
+}
+
 void run_improvement_tests() {
     RUN_TEST(test_p4_random_bid_cancel_matches_legacy);
     RUN_TEST(test_p4_cancel_stack_order);
     RUN_TEST(test_p4_load_rebuilds_only_active);
+    RUN_TEST(test_p2_bst_inorder_while);
+    RUN_TEST(test_p2_upcoming_matches_legacy);
+    RUN_TEST(test_p2_sorted_search_matches_legacy);
 }

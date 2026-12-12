@@ -131,7 +131,7 @@ public:
     // ---------------- F9、F10 BST 查詢 ----------------
 
     // F9：即將結標列表（進行中商品，依結標時間由近到遠），最多回傳 maxCount 件（<=0 代表全部）
-    // O(n)（BST 中序走訪）
+    // O(h + k)（BST 中序走訪，取到 maxCount 件就提早停止；<=0 要全部時 O(n)）。問題 2 改善前為 O(n)
     DynArray<int> upcomingItems(int maxCount) const;
 
     // F10：結標時間落在 [t1, t2] 的進行中商品（依結標時間由近到遠）
@@ -161,6 +161,11 @@ public:
     // 商品列表排序（合併排序，穩定：欄位值相同者維持刊登順序）
     // O(n log n)
     DynArray<int> sortedItems(SortField field, bool ascending, bool openOnly) const;
+
+    // 搜尋＋排序：先 searchItems 取出符合關鍵字的商品，再只對這 k 件穩定排序（問題 2 例子 B）
+    // 結果與「sortedItems 排全部、再濾掉不符合關鍵字的」逐筆相同，但成本是搜尋 + O(k log k)，而不是 O(n log n)
+    DynArray<int> sortedSearch(const std::string& keyword, SortField field, bool ascending,
+                               bool openOnly) const;
 
     // ---------------- F15、F16 存檔、讀檔、範例資料 ----------------
 
@@ -210,6 +215,7 @@ private:
     BST<ItemKey, int> endTimeTree_;             // 進行中商品：(結標時間, ID) -> 商品 ID
     DynArray<int> lastClosed_;                  // 最近一次結標的商品 ID
 
+    void sortIds(DynArray<int>& ids, SortField field, bool ascending) const;   // 穩定排序 ids（sortedItems、sortedSearch 共用）
     void closeItem(int itemId);
     void closeExpiredItems();
     Result loadInto(const std::string& text);   // 實際解析；呼叫前自己必須是空的

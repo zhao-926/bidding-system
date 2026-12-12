@@ -18,6 +18,7 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | | size | O(1) | 插入時維護計數 |
 | **BST<K,V>** | insert / find / remove | 平均 O(log n)，最差 O(n) | key = (結標時間, 商品ID) 避免重複；remove 處理 0／1／2 個子節點；全部以迴圈實作，退化成鏈也不會 stack overflow |
 | | inorder | O(n) | 迴圈 + 自己的堆疊（DynArray） |
+| | inorderWhile | O(h + k) | 可提早停止的中序走訪（callback 回傳 false 就結束），「即將結標前 8 件」不必走完整棵樹 |
 | | rangeQuery | O(log n + k) | 剪枝：太小的連同左子樹跳過、超過上界就結束 |
 | | popMin / peekMin | O(h) | 一路往左走到底 |
 | **DynArray<T>** | pushBack | 攤銷 O(1) | 容量翻倍 |
@@ -37,10 +38,11 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | F6 查最高出價 | MaxHeap.top | O(1) |
 | F7 查出價歷史 | LinkedList 走訪 | O(m) |
 | F8 撤回出價 | HashTable（有效出價索引，取自己最新的）+ MaxHeap.removeById | O(log n)（問題 4 改善前為 O(m + log n)） |
-| F9 即將結標列表 | BST.inorder | O(n) |
+| F9 即將結標列表 | BST.inorderWhile（取到 maxCount 件就提早停止） | O(h + k)（問題 2 改善前為 O(n)） |
 | F10 時段範圍查詢 | BST.rangeQuery | O(log n + k) |
 | F11 結標 | BST.popMin（每件）+ MaxHeap.top | O(k log n)（k 件到期） |
 | F12 商品排序 | mergeSort | O(n log n) |
+| F12 搜尋＋排序（sortedSearch） | searchItems + mergeSort（只排序符合的 k 件） | O(搜尋 + k log k)（問題 2 改善前為 O(n log n)） |
 | F13 我的頁面 | HashTable.find + DynArray 走訪 | O(1) 平均 + O(k) |
 | F15 存檔 | 走訪全部 + 出價依 bidId 做 mergeSort | O(n log n) |
 
@@ -71,6 +73,9 @@ O(n log n) 且**穩定**：價格相同的商品會維持原本的刊登順序�
 
 **Hash Table 的最差情況與 rehash。**
 所有 key 碰撞在同一個 bucket 時會退化成 O(n)；我們用負載因子 0.75 的 rehash 讓鏈保持很短（實測最長鏈通常只有 2–3）。單次 rehash 是 O(n)，但容量每次翻倍，所以攤銷後每次插入仍是 O(1)。
+
+**「只要一部分結果卻處理全部」（問題 2：已改善）。**
+`upcomingItems(8)` 原本用 `inorder` 走完整棵樹（O(n)）、網頁的「搜尋＋排序」原本先對全部 n 件商品 Merge Sort 再濾掉不符合的（O(n log n)）。現在 BST 有 `inorderWhile`（回呼回傳 false 就停），`upcomingItems` 取到 maxCount 件即結束，O(h + k)；新增 `sortedSearch(keyword, field, ascending, openOnly)`：先搜尋、再只對符合的 k 件做**穩定**的 Merge Sort，結果與舊做法逐筆相同（測試隨機比對）。實測（`make bench`）：n = 100,000 取前 8 件由 ≈ 201 ms（200 次查詢）降到 ≈ 0.02 ms；n = 100,000、k = 10 的搜尋＋排序由 ≈ 39 ms 降到 ≈ 4 ms。
 
 **撤標的 O(m)（問題 4：已改善）。**
 原本找「自己最新的有效出價」要由新到舊掃描歷史（O(m)）。現在每件商品多一個 `activeBidsOf`（HashTable：使用者名稱 → 該使用者有效出價的堆疊，存指向歷史節點 `Bid` 的指標），撤標取堆疊最後一個，O(1) 平均 + Heap 刪除 O(log n)；出價時另用 `User::biddingSet`（HashTable 集合）取代 `DynArray::contains` 的 O(k) 判斷。兩個索引都**不存檔**，讀檔時隨出價重播重建，所以存檔格式不變。實測（`make bench`）：單一商品 100,000 筆出價、1,000 人撤標由 ≈ 489 ms 降到 ≈ 0.4 ms。

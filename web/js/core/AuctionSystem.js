@@ -472,13 +472,16 @@ export class AuctionSystem {
     // ---------------- F9、F10 BST 查詢 ----------------
 
     // F9：即將結標列表（進行中商品，依結標時間由近到遠），最多 maxCount 件（<=0 代表全部）
-    // O(n)（BST 中序走訪）
+    // O(h + k)（BST 中序走訪，取到 maxCount 件就提早停止；<=0 要全部時 O(n)）。問題 2 改善前為 O(n)
     upcomingItems(maxCount) {
         const result = new DynArray();
-        this._endTimeTree.inorder((key, itemId) => {
-            if (maxCount <= 0 || result.size() < maxCount) {
-                result.pushBack(itemId);
-            }
+        if (maxCount <= 0) {
+            this._endTimeTree.inorder((key, itemId) => result.pushBack(itemId));
+            return result;
+        }
+        this._endTimeTree.inorderWhile((key, itemId) => {
+            result.pushBack(itemId);
+            return result.size() < maxCount;           // 還沒滿就繼續，滿了就停
         });
         return result;
     }
@@ -565,6 +568,17 @@ export class AuctionSystem {
 
     // ---------------- F12 排序 ----------------
 
+    // 把 ids（依刊登順序的 DynArray）穩定排序：欄位值相同者維持原本的刊登順序
+    // O(k log k)，k = ids 的筆數
+    _sortIds(ids, field, ascending) {
+        // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
+        mergeSort(ids, (a, b) => {
+            const valueA = sortValue(this._items.find(a), field);
+            const valueB = sortValue(this._items.find(b), field);
+            return ascending ? (valueA < valueB) : (valueA > valueB);
+        });
+    }
+
     // 商品列表排序（合併排序，穩定：欄位值相同者維持刊登順序）。回傳商品 ID 的 DynArray
     // O(n log n)
     sortedItems(field, ascending, openOnly) {
@@ -575,12 +589,16 @@ export class AuctionSystem {
                 ids.pushBack(item.itemId);
             }
         }
-        // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
-        mergeSort(ids, (a, b) => {
-            const valueA = sortValue(this._items.find(a), field);
-            const valueB = sortValue(this._items.find(b), field);
-            return ascending ? (valueA < valueB) : (valueA > valueB);
-        });
+        this._sortIds(ids, field, ascending);
+        return ids;
+    }
+
+    // 搜尋＋排序：先 searchItems 取出符合關鍵字的商品，再只對這 k 件穩定排序（問題 2 例子 B）
+    // 結果與「sortedItems 排全部、再濾掉不符合關鍵字的」逐筆相同，但成本是搜尋 + O(k log k)，而不是 O(n log n)
+    // O(S + k log k)（S = searchItems 的成本，k = 符合筆數）
+    sortedSearch(keyword, field, ascending, openOnly) {
+        const ids = this.searchItems(keyword, openOnly);    // 依刊登順序
+        this._sortIds(ids, field, ascending);
         return ids;
     }
 
