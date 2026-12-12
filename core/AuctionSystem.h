@@ -223,6 +223,10 @@ private:
     DynArray<std::string> userNames_;           // 依註冊順序的使用者名稱
     AVLTree<ItemKey, int> endTimeTree_;         // 進行中商品：(結標時間, ID) -> 商品 ID（AVL 自平衡，樹高 O(log n)）
     DynArray<int> lastClosed_;                  // 最近一次結標的商品 ID
+    // 【問題 5】全系統共用的出價位置表：bidPositions_[bidId] = 該出價在「它所屬商品的 Heap 陣列」中的位置（-1 = 不在 Heap）。
+    // 每件商品各有一個 MaxHeap（Item::bidHeap），但 bidId 是全系統共用的流水號、每筆出價只屬於一個 Heap，
+    // 所以共用一張陣列即可（方案 A）。不存檔：讀檔時隨出價重播重建。
+    DynArray<int> bidPositions_;
     // 【問題 3】標題倒排索引：token（小寫標題的單一字元 unigram、相鄰兩字元 bigram）-> 含有它的商品「在 itemOrder_ 的位置」
     // （遞增排列）。不存檔，listItem 時加入、reset 時清空、讀檔時隨商品重建；商品不會被刪除，所以只增不減
     HashTable<std::string, DynArray<int> > titleIndex_;
@@ -231,6 +235,7 @@ private:
     void indexTitle(const std::string& title, int orderPosition);   // 把標題的 token 加進 titleIndex_
     void addPosting(const std::string& token, int orderPosition);
     DynArray<int> searchLinear(const std::string& lowerKeyword, bool openOnly) const;   // 舊的線性掃描（空關鍵字、不合法 UTF-8 用）
+    static const int MAX_BID_ID = 10000000;     // 出價編號上限（位置表是陣列，編號不能無限大）
     void closeItem(int itemId);
     void closeExpiredItems();
     Result loadInto(const std::string& text);   // 實際解析；呼叫前自己必須是空的

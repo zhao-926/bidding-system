@@ -31,6 +31,7 @@ export const SORT_BY_BID_COUNT = 1;    // 有效出價數
 export const SORT_BY_END_TIME = 2;     // 結標時間
 
 const MAX_ITEM_ID = 2147483647;        // 範圍查詢的上界用
+const MAX_BID_ID = 10000000;           // 出價編號上限（位置表是陣列，編號不能無限大）
 
 // ======================================================================
 // 小工具（不使用 JS 內建的陣列方法與字串搜尋，邏輯與 C++ 版相同）
@@ -245,6 +246,10 @@ export class AuctionSystem {
         // 【問題 3】標題倒排索引：token（小寫標題的單一字元 unigram、相鄰兩字元 bigram）-> 含有它的商品
         // 「在 _itemOrder 的位置」（遞增排列的 DynArray）。不存檔，listItem 時加入、reset 時清空、讀檔時隨商品重建
         this._titleIndex = new HashTable(hashString);
+        // 【問題 5】全系統共用的出價位置表：_bidPositions[bidId] = 該出價在「它所屬商品的 Heap 陣列」中的位置（-1 = 不在 Heap）。
+        // 每件商品各有一個 MaxHeap（Item.bidHeap），但 bidId 是全系統共用的流水號、每筆出價只屬於一個 Heap，
+        // 所以共用一張陣列即可（方案 A）。不存檔：讀檔時隨出價重播重建。
+        this._bidPositions = new DynArray();
     }
 
     // 清空所有資料，回到初始狀態
@@ -257,6 +262,7 @@ export class AuctionSystem {
         this._endTimeTree.clear();
         this._lastClosed.clear();
         this._titleIndex.clear();
+        this._bidPositions.clear();
         this._now = 0;
         this._nextItemId = 1;
         this._nextBidId = 1;
@@ -315,6 +321,7 @@ export class AuctionSystem {
         }
 
         const item = new Item();
+        item.bidHeap.useSharedPositions(this._bidPositions);              // 所有 Heap 共用同一張「bidId -> 位置」陣列
         item.itemId = this._nextItemId++;
         item.title = title;
         item.seller = seller;
@@ -515,7 +522,7 @@ export class AuctionSystem {
 
     // F5：出價。規則：商品須為 OPEN 且未過結標時間；賣家不能出價；
     //     第一筆 >= 起標價；之後 >= 目前最高價 + 最小加價。成功時 result.id = bidId
-    // O(log n)（Heap 插入 O(log n)、歷史 pushFront O(1)、兩個雜湊索引 O(1) average）
+    // O(log n)（Heap 插入 O(log n)，位置表是陣列存取；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
     placeBid(bidder, itemId, amount) {
         const user = this._users.find(bidder);
         if (user === null) {
@@ -546,6 +553,9 @@ export class AuctionSystem {
                 AuctionSystem.currentPrice(item) + ' 元＋最小加價 ' + item.minIncrement + ' 元）');
         }
 
+        if (this._nextBidId > MAX_BID_ID) {
+            return fail('系統的出價筆數已達上限，無法再出價');
+        }
         const bid = new Bid();
         bid.bidId = this._nextBidId++;
         bid.itemId = itemId;
@@ -835,6 +845,7 @@ export class AuctionSystem {
                 if (!r.ok) return fail(where + ' ' + r.message);
             } else if (kind === 'item' && f.size() === 11) {
                 const item = new Item();
+                item.bidHeap.useSharedPositions(this._bidPositions);    // 與 listItem 相同：共用位置表
                 item.itemId = parseNumber(f.get(1));
                 item.startPrice = parseNumber(f.get(5));
                 item.minIncrement = parseNumber(f.get(6));
@@ -874,6 +885,9 @@ export class AuctionSystem {
                 if (bid.bidId === null || bid.itemId === null || bid.amount === null ||
                     bid.time === null || active === null) {
                     return fail(where + ' 出價欄位格式錯誤');
+                }
+                if (bid.bidId < 1 || bid.bidId > MAX_BID_ID) {
+                    return fail(where + ' 出價編號超出範圍（必須在 1 到 ' + MAX_BID_ID + ' 之間）');
                 }
                 bid.bidder = unescapeField(f.get(3));
                 bid.active = (active !== 0);

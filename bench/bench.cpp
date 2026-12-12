@@ -31,6 +31,7 @@
 #include "MaxHeap.h"
 #include "MergeSort.h"
 #include "AuctionSystem.h"
+#include "legacy/LegacyMaxHeap.h"
 
 // ---------------------------------------------------------------- 量測工具
 
@@ -270,6 +271,18 @@ static void benchHashTable(const int* sizes, int sizeCount) {
 static void benchHeap(const int* sizes, int sizeCount) {
     Table& pushTable = newTable("MaxHeap vs priority_queue：push", "MaxHeap", "priority_queue");
     Table& popTable = newTable("MaxHeap vs priority_queue：pop（全部取出）", "MaxHeap", "priority_queue");
+    // 問題 5：三方對照（雜湊位置表 = 改善前、陣列位置表 = 改善後、std::priority_queue 當基準）
+    BeforeAfterTable& p5Push = newImproveTable(
+        "問題 5：Heap push（n 筆），雜湊位置表（改善前）vs 陣列位置表（改善後）vs std::priority_queue",
+        "雜湊位置表", "陣列位置表",
+        "位置表從 `HashTable<int,int>` 改成直接定址的陣列：每次 sift 交換從「雜湊＋走鏈」×2 變成兩次陣列存取。"
+        "std::priority_queue 沒有「任意刪除」功能，只當速度基準。", "priority_queue（ms）／陣列版 ÷ STL");
+    BeforeAfterTable& p5Pop = newImproveTable(
+        "問題 5：Heap pop（n 筆全部取出），雜湊位置表（改善前）vs 陣列位置表（改善後）vs std::priority_queue",
+        "雜湊位置表", "陣列位置表", "", "priority_queue（ms）／陣列版 ÷ STL");
+    BeforeAfterTable& p5Remove = newImproveTable(
+        "問題 5：Heap removeById（n 筆全部依 id 隨機順序刪除；撤標用），雜湊位置表（改善前）vs 陣列位置表（改善後）",
+        "雜湊位置表", "陣列位置表", "std::priority_queue 沒有這個功能，所以沒有 STL 欄位。");
     for (int s = 0; s < sizeCount; s++) {
         int n = sizes[s];
         int reps = repsFor(n);
@@ -292,6 +305,14 @@ static void benchHeap(const int* sizes, int sizeCount) {
             g_sink += static_cast<long long>(heap.size());
         });
         pushTable.rows.push_back({n, minePush, stlPush});
+        double hashPush = bestOfMs(reps, [&] {
+            HashMaxHeap<BenchBid> heap;
+            for (int i = 0; i < n; i++) heap.push(bids[i]);
+            g_sink += heap.size();
+        });
+        p5Push.rows.push_back({"n = " + withCommas(n), hashPush, minePush,
+                               fmt(stlPush, "%.3f") + " ／ " + fmt(minePush / stlPush, "%.2f") + "x（改善前 " +
+                                   fmt(hashPush / stlPush, "%.2f") + "x）"});
 
         // pop：每次重新建好堆積（建堆時間不計入），只量測 n 次 pop
         double minePop = 1e18;
@@ -322,6 +343,53 @@ static void benchHeap(const int* sizes, int sizeCount) {
             if (t < stlPop) stlPop = t;
         }
         popTable.rows.push_back({n, minePop, stlPop});
+
+        double hashPop = 1e18;
+        for (int r = 0; r < reps; r++) {
+            HashMaxHeap<BenchBid> heap;
+            for (int i = 0; i < n; i++) heap.push(bids[i]);
+            double t = bestOfMs(1, [&] {
+                long long sum = 0;
+                while (!heap.empty()) {
+                    sum += heap.top()->amount;
+                    heap.pop();
+                }
+                g_sink += sum;
+            });
+            if (t < hashPop) hashPop = t;
+        }
+        p5Pop.rows.push_back({"n = " + withCommas(n), hashPop, minePop,
+                              fmt(stlPop, "%.3f") + " ／ " + fmt(minePop / stlPop, "%.2f") + "x（改善前 " +
+                                  fmt(hashPop / stlPop, "%.2f") + "x）"});
+
+        // removeById：id 依隨機順序逐一刪除（撤標的情境）；每次重新建堆，只量測刪除
+        std::vector<int> removeOrder(n);
+        for (int i = 0; i < n; i++) removeOrder[i] = i;
+        std::mt19937 shuffleRng(11);
+        for (int i = n - 1; i > 0; i--) std::swap(removeOrder[i], removeOrder[shuffleRng() % (i + 1)]);
+        double hashRemove = 1e18;
+        double arrayRemove = 1e18;
+        for (int r = 0; r < reps; r++) {
+            HashMaxHeap<BenchBid> hashHeap;
+            MaxHeap<BenchBid> arrayHeap;
+            for (int i = 0; i < n; i++) {
+                hashHeap.push(bids[i]);
+                arrayHeap.push(bids[i]);
+            }
+            double t = bestOfMs(1, [&] {
+                long long removed = 0;
+                for (int i = 0; i < n; i++) removed += hashHeap.removeById(removeOrder[i]) ? 1 : 0;
+                g_sink += removed;
+            });
+            if (t < hashRemove) hashRemove = t;
+            t = bestOfMs(1, [&] {
+                long long removed = 0;
+                for (int i = 0; i < n; i++) removed += arrayHeap.removeById(removeOrder[i]) ? 1 : 0;
+                g_sink += removed;
+            });
+            if (t < arrayRemove) arrayRemove = t;
+        }
+        p5Remove.rows.push_back({"n = " + withCommas(n), hashRemove, arrayRemove, ""});
     }
 }
 
@@ -545,7 +613,8 @@ static std::string buildReport() {
           "。兩者階數相同（平均 O(1)），倍率落在 1 倍上下，差異來自常數因子（節點配置方式、雜湊函式、rehash 時機），不是演算法層級的差距。\n";
     md += "- **MaxHeap**：n = 100,000 時 push " + describeRatio(lastRatio("MaxHeap vs priority_queue：push")) +
           "、pop " + describeRatio(lastRatio("MaxHeap vs priority_queue：pop（全部取出）")) +
-          "。自刻版每次交換都要同步更新「bidId → 位置」的 HashTable，這是為了支援 O(log n) 的 `removeById`（撤標）所付出的代價，`std::priority_queue` 沒有這個功能。\n";
+          "。自刻版每次交換都要同步更新「bidId → 位置」的位置表，這是為了支援 O(log n) 的 `removeById`（撤標）所付出的代價，`std::priority_queue` 沒有這個功能。" +
+          "**問題 5 的改善**：位置表從 `HashTable<int,int>` 改成直接定址的陣列（bidId 是連續整數流水號），差距明顯縮小（見「問題 5」各表；舊的雜湊版保留在 `bench/legacy/LegacyMaxHeap.h` 當對照）。\n";
     md += "- **BST**：隨機插入時樹高約為理想樹高的 2 倍多（見上表），insert " +
           describeRatio(lastRatio("BST vs map：insert（隨機順序）")) + "、find " +
           describeRatio(lastRatio("BST vs map：find（隨機順序，全部命中）")) +

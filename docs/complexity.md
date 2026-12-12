@@ -12,7 +12,7 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | **MaxHeap<T>** | push | O(log n) | 底層用 DynArray；sift-up |
 | | top | O(1) | 堆頂 = 最高出價 |
 | | pop | O(log n) | 最後一個補到堆頂，sift-down |
-| | removeById | O(log n) | 用 HashTable 記 bidId→位置；與最後一個交換後 sift-up 或 sift-down，並同步更新索引 |
+| | removeById | O(log n) | 用陣列 `DynArray<int>`（以 bidId 直接定址，-1 = 不在堆中）記 bidId→位置，查位置 O(1) 且無雜湊／走鏈成本（問題 5）；與最後一個交換後 sift-up 或 sift-down，並同步更新索引。AuctionSystem 讓所有商品的 Heap 共用同一張位置表（bidId 全域唯一） |
 | **LinkedList<T>** | pushFront | O(1) | 單向串列，新出價插在頭 |
 | | forEach / find | O(n) | 由新到舊走訪 |
 | | size | O(1) | 插入時維護計數 |
@@ -80,6 +80,9 @@ O(n log n) 且**穩定**：價格相同的商品會維持原本的刊登順序�
 **「只要一部分結果卻處理全部」（問題 2：已改善）。**
 `upcomingItems(8)` 原本用 `inorder` 走完整棵樹（O(n)）、網頁的「搜尋＋排序」原本先對全部 n 件商品 Merge Sort 再濾掉不符合的（O(n log n)）。現在 BST 與 AVL 樹都有 `inorderWhile`（回呼回傳 false 就停），`upcomingItems` 取到 maxCount 件即結束，O(log n + k)；新增 `sortedSearch(keyword, field, ascending, openOnly)`：先搜尋、再只對符合的 k 件做**穩定**的 Merge Sort，結果與舊做法逐筆相同（測試隨機比對）。實測（`make bench`）：n = 100,000 取前 8 件由 ≈ 201 ms（200 次查詢）降到 ≈ 0.02 ms；n = 100,000、k = 10 的搜尋＋排序由 ≈ 39 ms 降到 ≈ 4 ms。
 
+**Heap 位置表用雜湊表的常數成本（問題 5：已改善）。**
+`MaxHeap::removeById` 需要「bidId → 在陣列中的位置」，原本用 `HashTable<int,int>`，每次 sift 交換都要更新兩筆（雜湊＋走鏈）。bidId 是從 1 開始的連續流水號，所以改成**以 bidId 直接定址的陣列**（`DynArray<int>`，-1 表示不在堆中）：查位置與更新位置都是真正的 O(1)、沒有雜湊與鏈。因為 bidId 全系統唯一，`AuctionSystem` 只建一張全域的 `bidPositions_`，所有商品的 Heap 透過 `useSharedPositions` 共用（若每件商品各一張，100,000 件商品就會浪費 100,000 張稀疏陣列）。取捨：位置表大小隨「最大 bidId」成長（約 4 bytes × 出價筆數），所以 bidId 上限設為 `MAX_BID_ID = 10,000,000`（超過時出價回報「已達上限」；讀檔遇到範圍外或重複的出價編號則回報錯誤，不會 crash）。實測（n = 100,000）：push 11.729 → 3.288 ms（3.6x）、pop 26.935 → 9.934 ms（2.7x）、removeById 8.267 → 2.705 ms（3.1x）；與 `std::priority_queue` 的差距由 4.7～5.3 倍縮到 1.3～2.0 倍。
+
 **撤標的 O(m)（問題 4：已改善）。**
 原本找「自己最新的有效出價」要由新到舊掃描歷史（O(m)）。現在每件商品多一個 `activeBidsOf`（HashTable：使用者名稱 → 該使用者有效出價的堆疊，存指向歷史節點 `Bid` 的指標），撤標取堆疊最後一個，O(1) 平均 + Heap 刪除 O(log n)；出價時另用 `User::biddingSet`（HashTable 集合）取代 `DynArray::contains` 的 O(k) 判斷。兩個索引都**不存檔**，讀檔時隨出價重播重建，所以存檔格式不變。實測（`make bench`）：單一商品 100,000 筆出價、1,000 人撤標由 ≈ 489 ms 降到 ≈ 0.4 ms。
 
@@ -89,13 +92,13 @@ O(n log n) 且**穩定**：價格相同的商品會維持原本的刊登順序�
 
 | 項目 | 自刻 | STL | 自刻 / STL | 說明 |
 |---|---:|---:|---:|---|
-| HashTable vs unordered_map：insert | 6.198 | 6.820 | 0.91x | 同為平均 O(1)，差在常數因子 |
-| HashTable vs unordered_map：find | 0.697 | 0.825 | 0.85x | |
-| MaxHeap vs priority_queue：push | 10.859 | 2.398 | 4.53x | 自刻版要同步維護 bidId→位置，換來 O(log n) 的 removeById（STL 沒有） |
-| MaxHeap vs priority_queue：pop | 20.334 | 5.687 | 3.58x | 同上 |
-| BST vs map：insert（隨機） | 11.779 | 15.588 | 0.76x | 未平衡 BST 不用做旋轉，隨機資料下不輸紅黑樹 |
-| BST vs map：find（隨機） | 7.989 | 9.546 | 0.84x | |
-| BST vs map：insert（依序，最差情況） | 10477.849 | 5.784 | 1811.68x | 退化成鏈，O(n²)，這就是需要自平衡樹的原因 |
+| HashTable vs unordered_map：insert | 6.197 | 7.127 | 0.87x | 同為平均 O(1)，差在常數因子 |
+| HashTable vs unordered_map：find | 0.729 | 0.839 | 0.87x | |
+| MaxHeap vs priority_queue：push（問題 5 之後） | 3.288 | 2.518 | 1.31x | 問題 5 改善前為 11.729 ms（4.66x）；位置表改成陣列後只剩一點常數成本，換來 O(log n) 的 removeById（STL 沒有） |
+| MaxHeap vs priority_queue：pop（問題 5 之後） | 9.934 | 5.089 | 1.95x | 問題 5 改善前為 26.935 ms（5.29x） |
+| BST vs map：insert（隨機） | 12.784 | 17.015 | 0.75x | 未平衡 BST 不用做旋轉，隨機資料下不輸紅黑樹 |
+| BST vs map：find（隨機） | 8.311 | 9.686 | 0.86x | |
+| BST vs map：insert（依序，最差情況） | 11417.396 | 5.020 | 2274.47x | 退化成鏈，O(n²)；問題 1 改用 AVL 樹後同樣情境只要約 7 ms（樹高 17） |
 | mergeSort vs std::sort | 見 benchmark.md | | 約 1.7x | 同為 O(n log n)；自刻版需要額外空間，但是穩定排序 |
 
 **解讀**：自刻的 Hash Table、BST（隨機資料）與 STL 在同一個量級，驗證複雜度分析正確；Heap 較慢是為了多出的「任意刪除」功能所付出的常數代價；而依序插入 BST 的數據直接展示了「為什麼最差情況很重要」。

@@ -3,33 +3,54 @@
 // 用「陣列」存放完全二元樹：第 i 個節點的父節點 = (i-1)/2，左子 = 2i+1，右子 = 2i+2。
 // 堆積性質：每個父節點的優先權都 >= 它的子節點，所以堆頂（index 0）永遠是最高價。
 //
-// 撤標需要「刪除任意一筆出價」，所以另外用 HashTable 記錄「id -> 目前在陣列的位置」，
+// 撤標需要「刪除任意一筆出價」，所以另外記錄「id -> 目前在陣列的位置」，
 // 不用掃描整個陣列就能找到要刪的元素，刪除總共 O(log n)。
+//
+// 【問題 5 改善】位置表原本是 HashTable：每次 sift 交換都要雜湊、走鏈兩次。
+// 但 bidId 是從 1 開始的連續整數流水號，不需要雜湊——直接用陣列 positions[id] = 位置（不在堆積中 = -1），
+// 每次更新變成一次陣列存取。
+//
+// 位置表有兩種來源（方案 A，與 C++ 版相同）：
+//   1. 預設：堆積自己擁有一張位置表（單獨使用堆積時，例如測試）。
+//   2. useSharedPositions(table)：多個堆積共用「同一張」外部位置表（DynArray）。AuctionSystem 每件商品各有一個堆積，
+//      但 bidId 是全系統共用的流水號，每筆出價只屬於一個堆積，所以全系統只需一張陣列；
+//      如果每個堆積各開一張，每張都要開到最大 bidId，會浪費大量記憶體。
+//      共用時 push 會拒絕「位置表裡已登記」的 id（無論在哪個堆積）。
+//
+// id 必須是非負整數（位置表用它當陣列索引），負數的 id 會被 push 拒絕。
 //
 // 對元素 T 的要求（Bid 會實作）：
 //   getId()                    唯一編號（例如 bidId）
 //   hasHigherPriority(other)   自己的優先權是否「嚴格高於」other
 
 import { DynArray } from './DynArray.js';
-import { HashTable, hashInt } from './HashTable.js';
 
 export class MaxHeap {
     // O(1)
     constructor() {
         this._data = new DynArray();               // 堆積本體
-        this._indexOfId = new HashTable(hashInt);  // id -> 該元素目前在 _data 的位置
+        this._positions = new DynArray();          // 位置表：positions[id] = 在 _data 的位置，不在堆積中 = -1
     }
 
-    // 加入一個元素；若相同 id 已存在則不加入並回傳 false
-    // O(log n)（放到陣列尾端，再往上調整 sift-up）
+    // 改成共用外部位置表（DynArray；必須在堆積還是空的時候呼叫）
+    // O(1)
+    useSharedPositions(table) {
+        if (!this._data.empty()) {
+            return;                                // 已有資料就不能換表，否則位置會對不上
+        }
+        this._positions = table;
+    }
+
+    // 加入一個元素；若相同 id 已登記（或 id 為負數）則不加入並回傳 false
+    // O(log n)（放到陣列尾端，再往上調整 sift-up；登記位置是一次陣列存取）
     push(item) {
         const id = item.getId();
-        if (this._indexOfId.contains(id)) {
+        if (id < 0 || this._positionOf(id) >= 0) {
             return false;
         }
         this._data.pushBack(item);
         const index = this._data.size() - 1;
-        this._indexOfId.insert(id, index);
+        this._setPosition(id, index);
         this._siftUp(index);
         return true;
     }
@@ -54,18 +75,21 @@ export class MaxHeap {
     }
 
     // 依 id 刪除任意元素（撤標用）；找不到回傳 false
-    // O(log n)（用 HashTable 以 O(1) 找到位置，再 O(log n) 調整）
+    // O(log n)（用位置表以 O(1) 直接找到位置，再 O(log n) 調整）
     removeById(id) {
-        const index = this._indexOfId.find(id);
-        if (index === null) {
+        if (!this.contains(id)) {
             return false;
         }
-        this._removeAtIndex(index);
+        this._removeAtIndex(this._positionOf(id));
         return true;
     }
 
-    // O(1) average
-    contains(id) { return this._indexOfId.contains(id); }
+    // 是否含有此 id（位置表指到的格子必須真的放著這個 id；共用位置表時 id 可能屬於別的堆積）
+    // O(1)
+    contains(id) {
+        const index = this._positionOf(id);
+        return index >= 0 && index < this._data.size() && this._data.get(index).getId() === id;
+    }
 
     // 取得陣列第 index 格的元素（給「資料結構檢視」畫樹狀圖用）
     // O(1)
@@ -77,22 +101,20 @@ export class MaxHeap {
     // O(1)
     empty() { return this._data.empty(); }
 
-    // 清空
+    // 清空（自己登記的 id 在位置表裡歸 -1）
     // O(n)
     clear() {
+        for (let i = 0; i < this._data.size(); i++) {
+            this._setPosition(this._data.get(i).getId(), -1);
+        }
         this._data.clear();
-        this._indexOfId.clear();
     }
 
     // 檢查堆積性質與「id -> 位置」索引是否都正確（測試用）
     // O(n)
     isValid() {
-        if (this._indexOfId.size() !== this._data.size()) {
-            return false;
-        }
         for (let i = 0; i < this._data.size(); i++) {
-            const index = this._indexOfId.find(this._data.get(i).getId());
-            if (index === null || index !== i) {
+            if (this._positionOf(this._data.get(i).getId()) !== i) {
                 return false;                       // 索引與實際位置不符
             }
             if (i > 0) {
@@ -105,14 +127,37 @@ export class MaxHeap {
         return true;
     }
 
-    // 交換兩個位置的元素，並同步更新索引表
-    // O(1) average
+    // id 目前登記的位置；沒有登記（id 超出表的範圍、或是 -1）回傳 -1
+    // O(1)
+    _positionOf(id) {
+        if (id < 0 || id >= this._positions.size()) {
+            return -1;
+        }
+        return this._positions.get(id);
+    }
+
+    // 登記 id 的位置；表不夠大就補 -1 擴充到 id 這一格（攤銷 O(1)）。index = -1 代表移出堆積
+    // O(1) amortized
+    _setPosition(id, index) {
+        if (id >= this._positions.size()) {
+            if (index < 0) {
+                return;                             // 本來就沒登記，不必為了寫 -1 而擴充
+            }
+            while (this._positions.size() <= id) {
+                this._positions.pushBack(-1);
+            }
+        }
+        this._positions.set(id, index);
+    }
+
+    // 交換兩個位置的元素，並同步更新位置表（兩次陣列存取）
+    // O(1)
     _swapNodes(i, j) {
         const temp = this._data.get(i);
         this._data.set(i, this._data.get(j));
         this._data.set(j, temp);
-        this._indexOfId.insert(this._data.get(i).getId(), i);
-        this._indexOfId.insert(this._data.get(j).getId(), j);
+        this._positions.set(this._data.get(i).getId(), i);
+        this._positions.set(this._data.get(j).getId(), j);
     }
 
     // 往上調整：只要比父節點「優先權高」就跟父節點交換；回傳最後停下的位置
@@ -162,7 +207,7 @@ export class MaxHeap {
             this._swapNodes(index, lastIndex);
         }
         this._data.popBack();
-        this._indexOfId.remove(removedId);
+        this._setPosition(removedId, -1);
 
         if (index < this._data.size()) {            // 刪的不是最後一格，才需要調整
             const newIndex = this._siftUp(index);

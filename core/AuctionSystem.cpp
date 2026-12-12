@@ -156,6 +156,7 @@ void AuctionSystem::reset() {
     endTimeTree_.clear();
     lastClosed_.clear();
     titleIndex_.clear();
+    bidPositions_.clear();
     now_ = 0;
     nextItemId_ = 1;
     nextBidId_ = 1;
@@ -219,6 +220,7 @@ Result AuctionSystem::listItem(const std::string& seller, const std::string& tit
     }
 
     Item item;
+    item.bidHeap.useSharedPositions(&bidPositions_);                  // 所有 Heap 共用同一張「bidId -> 位置」陣列
     item.itemId = nextItemId_++;
     item.title = title;
     item.seller = seller;
@@ -418,7 +420,7 @@ long long AuctionSystem::minNextBid(const Item& item) {
 // F5、F6、F7、F8 出價
 // ======================================================================
 
-// O(log n)（Heap 插入 O(log n)；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
+// O(log n)（Heap 插入 O(log n)，位置表是陣列存取；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
 Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long amount) {
     User* user = users_.find(bidder);
     if (user == nullptr) {
@@ -447,6 +449,9 @@ Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long 
                             std::to_string(item->minIncrement) + " 元）");
     }
 
+    if (nextBidId_ > MAX_BID_ID) {
+        return Result::fail("系統的出價筆數已達上限，無法再出價");
+    }
     Bid bid;
     bid.bidId = nextBidId_++;
     bid.itemId = itemId;
@@ -729,6 +734,7 @@ Result AuctionSystem::loadInto(const std::string& text) {
             if (!r.ok) return Result::fail(where + " " + r.message);
         } else if (kind == "item" && f.size() == 11) {
             Item item;
+            item.bidHeap.useSharedPositions(&bidPositions_);        // 與 listItem 相同：共用位置表
             long long status = 0;
             if (!parseInt(f.get(1), item.itemId) || !parseLongLong(f.get(5), item.startPrice) ||
                 !parseLongLong(f.get(6), item.minIncrement) || !parseLongLong(f.get(7), item.endTime) ||
@@ -761,6 +767,9 @@ Result AuctionSystem::loadInto(const std::string& text) {
                 !parseLongLong(f.get(4), bid.amount) || !parseLongLong(f.get(5), bid.time) ||
                 !parseLongLong(f.get(6), active)) {
                 return Result::fail(where + " 出價欄位格式錯誤");
+            }
+            if (bid.bidId < 1 || bid.bidId > MAX_BID_ID) {
+                return Result::fail(where + " 出價編號超出範圍（必須在 1 到 " + std::to_string(MAX_BID_ID) + " 之間）");
             }
             bid.bidder = unescapeField(f.get(3));
             bid.active = (active != 0);

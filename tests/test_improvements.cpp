@@ -10,6 +10,8 @@
 #include "test_random.h"
 #include "../core/AuctionSystem.h"
 #include "../core/BST.h"
+#include "../core/MaxHeap.h"
+#include "../bench/legacy/LegacyMaxHeap.h"
 
 static bool contains(const std::string& text, const std::string& part) {
     return text.find(part) != std::string::npos;
@@ -518,6 +520,186 @@ static void test_p3_random_search_matches_legacy() {
     }
 }
 
+// ======================================================================
+// 問題 5：Heap 位置表由 HashTable 改成陣列（共用位置表、方案 A）
+// ======================================================================
+
+namespace {
+struct P5Item {
+    int id;
+    long long amount;
+    long long time;
+    int getId() const { return id; }
+    bool hasHigherPriority(const P5Item& other) const {
+        if (amount != other.amount) return amount > other.amount;
+        return time < other.time;
+    }
+};
+}  // namespace
+
+// 隨機 push / pop / removeById：陣列索引版與舊的雜湊版，每一步回傳值、堆頂、整個陣列內容都相同
+static void test_p5_array_heap_matches_hash_heap() {
+    for (unsigned long long seed = 1; seed <= 5; seed++) {
+        SimpleRandom rng(seed * 3571);
+        MaxHeap<P5Item> arrayHeap;
+        HashMaxHeap<P5Item> hashHeap;
+        int nextId = 1;
+        for (int step = 0; step < 4000; step++) {
+            int action = rng.next(100);
+            if (action < 50) {
+                P5Item item;
+                item.id = nextId++;
+                item.amount = rng.next(60);                  // 金額大量重複，測試並列處理
+                item.time = step;
+                ASSERT_EQ(hashHeap.push(item), arrayHeap.push(item));
+            } else if (action < 62) {
+                P5Item dup;                                  // 重複 id 必須被拒絕
+                dup.id = 1 + rng.next(nextId);
+                dup.amount = 5;
+                dup.time = step;
+                ASSERT_EQ(hashHeap.push(dup), arrayHeap.push(dup));
+            } else if (action < 75) {
+                ASSERT_EQ(hashHeap.pop(), arrayHeap.pop());
+            } else {
+                int id = 1 + rng.next(nextId + 3);           // 含不存在的 id
+                ASSERT_EQ(hashHeap.contains(id), arrayHeap.contains(id));
+                ASSERT_EQ(hashHeap.removeById(id), arrayHeap.removeById(id));
+            }
+            ASSERT_EQ(hashHeap.size(), arrayHeap.size());
+            if (step % 100 == 0) {
+                ASSERT_TRUE(arrayHeap.isValid());
+                ASSERT_TRUE(hashHeap.isValid());
+                for (int i = 0; i < arrayHeap.size(); i++) {
+                    ASSERT_EQ(hashHeap.at(i).id, arrayHeap.at(i).id);   // 陣列內容逐格相同
+                }
+            }
+            if (!arrayHeap.empty()) ASSERT_EQ(hashHeap.top()->id, arrayHeap.top()->id);
+        }
+        ASSERT_TRUE(arrayHeap.isValid());
+        while (!arrayHeap.empty()) {                         // 全部 pop 出來，順序也相同
+            ASSERT_EQ(hashHeap.top()->id, arrayHeap.top()->id);
+            arrayHeap.pop();
+            hashHeap.pop();
+        }
+        ASSERT_TRUE(hashHeap.empty());
+    }
+}
+
+// 多個 Heap 共用同一張位置表：互不干擾，別人的 id 不會被誤刪，已登記的 id 不能再被別的 Heap 加入
+static void test_p5_shared_positions_between_heaps() {
+    DynArray<int> shared;
+    MaxHeap<P5Item> a;
+    MaxHeap<P5Item> b;
+    a.useSharedPositions(&shared);
+    b.useSharedPositions(&shared);
+    SimpleRandom rng(77);
+    std::vector<int> inA;
+    std::vector<int> inB;
+    for (int id = 1; id <= 600; id++) {
+        P5Item item;
+        item.id = id;
+        item.amount = rng.next(100);
+        item.time = id;
+        if (rng.next(2) == 0) { ASSERT_TRUE(a.push(item)); inA.push_back(id); }
+        else { ASSERT_TRUE(b.push(item)); inB.push_back(id); }
+    }
+    ASSERT_TRUE(a.isValid());
+    ASSERT_TRUE(b.isValid());
+    ASSERT_EQ(600, a.size() + b.size());
+    for (std::size_t i = 0; i < inA.size(); i++) {
+        ASSERT_TRUE(a.contains(inA[i]));
+        ASSERT_FALSE(b.contains(inA[i]));                    // 屬於 a 的 id，b 說「沒有」
+        ASSERT_FALSE(b.removeById(inA[i]));                  // 而且不會被 b 誤刪
+    }
+    ASSERT_EQ(static_cast<int>(inA.size()), a.size());
+    P5Item clash;
+    clash.id = inA[0];
+    clash.amount = 1;
+    clash.time = 1;
+    ASSERT_FALSE(b.push(clash));                             // 已登記在 a，b 不能再加入同 id
+    ASSERT_FALSE(a.push(clash));
+    P5Item negative;
+    negative.id = -5;
+    negative.amount = 1;
+    negative.time = 1;
+    ASSERT_FALSE(a.push(negative));                          // 負數 id 不合法
+    // 交錯刪除、再各自驗證
+    for (std::size_t i = 0; i < inA.size(); i += 2) ASSERT_TRUE(a.removeById(inA[i]));
+    for (std::size_t i = 0; i < inB.size(); i += 3) ASSERT_TRUE(b.removeById(inB[i]));
+    ASSERT_TRUE(a.isValid());
+    ASSERT_TRUE(b.isValid());
+    ASSERT_FALSE(a.contains(inA[0]));
+    ASSERT_TRUE(b.push(clash));                              // a 已刪除這個 id，b 現在可以加入
+    ASSERT_TRUE(b.isValid());
+    a.clear();                                               // clear 只會登記自己的 id，不影響 b
+    ASSERT_TRUE(a.empty());
+    ASSERT_TRUE(b.isValid());
+    ASSERT_TRUE(b.contains(clash.id));
+    // 複製：共用表的複製品仍指向同一張表；自己擁有表的複製品彼此獨立
+    MaxHeap<P5Item> own;
+    P5Item x;
+    x.id = 1; x.amount = 10; x.time = 1;
+    own.push(x);
+    MaxHeap<P5Item> copy(own);
+    copy.push(P5Item{2, 20, 2});
+    ASSERT_EQ(1, own.size());
+    ASSERT_EQ(2, copy.size());
+    ASSERT_FALSE(own.contains(2));
+    ASSERT_TRUE(copy.isValid());
+    ASSERT_TRUE(own.isValid());
+}
+
+// 全系統只有一張位置表：多件商品、大量出價與撤標之後，每件商品的 Heap 都合法
+static void test_p5_auction_shared_table_consistency() {
+    AuctionSystem sys;
+    sys.registerUser("s");
+    sys.registerUser("a");
+    sys.registerUser("b");
+    for (int i = 0; i < 30; i++) sys.listItem("s", "item", "d", 10, 1, 100000);
+    SimpleRandom rng(5);
+    for (int step = 0; step < 6000; step++) {
+        int itemId = 1 + rng.next(30);
+        const char* user = (rng.next(2) == 0) ? "a" : "b";
+        if (rng.next(4) != 0) {
+            sys.placeBid(user, itemId, AuctionSystem::minNextBid(*sys.findItem(itemId)) + rng.next(3));
+        } else {
+            sys.cancelBid(user, itemId);
+        }
+    }
+    for (int itemId = 1; itemId <= 30; itemId++) ASSERT_TRUE(sys.findItem(itemId)->bidHeap.isValid());
+    AuctionSystem loaded;
+    ASSERT_TRUE(loaded.loadFromString(sys.saveToString()).ok);
+    for (int itemId = 1; itemId <= 30; itemId++) ASSERT_TRUE(loaded.findItem(itemId)->bidHeap.isValid());
+    ASSERT_EQ(sys.saveToString(), loaded.saveToString());
+}
+
+// 讀檔驗證：出價編號必須在合理範圍、不可重複（位置表是陣列，編號不能無限大）
+static void test_p5_load_validates_bid_ids() {
+    const std::string header = "AUCTION_V1\nnow|0\nnextItemId|3\nnextBidId|10\nuser|s\nuser|b\n"
+                               "item|1|s|t1|d|10|1|100|0||0\nitem|2|s|t2|d|10|1|100|0||0\n";
+    AuctionSystem ok;
+    ASSERT_TRUE(ok.loadFromString(header + "bid|1|1|b|10|0|1\nbid|2|2|b|10|0|1\n").ok);
+    AuctionSystem sys;
+    sys.loadSampleData();
+    std::string before = sys.saveToString();
+    Result zero = sys.loadFromString(header + "bid|0|1|b|10|0|1\n");
+    ASSERT_FALSE(zero.ok);
+    ASSERT_TRUE(contains(zero.message, "出價編號超出範圍"));
+    ASSERT_FALSE(sys.loadFromString(header + "bid|99999999999|1|b|10|0|1\n").ok);
+    ASSERT_FALSE(sys.loadFromString(header + "bid|2000000000|1|b|10|0|1\n").ok);   // 超過上限，不會配置巨大的陣列
+    Result duplicate = sys.loadFromString(header + "bid|5|1|b|10|0|1\nbid|5|2|b|10|0|1\n");   // 不同商品的同一個 id
+    ASSERT_FALSE(duplicate.ok);
+    ASSERT_TRUE(contains(duplicate.message, "出價編號重複"));
+    ASSERT_EQ(before, sys.saveToString());                  // 失敗不會破壞現有資料
+    // nextBidId 設在上限之後：出價會得到明確的錯誤訊息，不會 crash
+    AuctionSystem full;
+    ASSERT_TRUE(full.loadFromString("AUCTION_V1\nnow|0\nnextItemId|2\nnextBidId|10000001\nuser|s\nuser|b\n"
+                                    "item|1|s|t1|d|10|1|100|0||0\n").ok);
+    Result r = full.placeBid("b", 1, 50);
+    ASSERT_FALSE(r.ok);
+    ASSERT_TRUE(contains(r.message, "已達上限"));
+}
+
 void run_improvement_tests() {
     RUN_TEST(test_p4_random_bid_cancel_matches_legacy);
     RUN_TEST(test_p4_cancel_stack_order);
@@ -528,4 +710,8 @@ void run_improvement_tests() {
     RUN_TEST(test_p3_split_chars);
     RUN_TEST(test_p3_search_basics);
     RUN_TEST(test_p3_random_search_matches_legacy);
+    RUN_TEST(test_p5_array_heap_matches_hash_heap);
+    RUN_TEST(test_p5_shared_positions_between_heaps);
+    RUN_TEST(test_p5_auction_shared_table_consistency);
+    RUN_TEST(test_p5_load_validates_bid_ids);
 }

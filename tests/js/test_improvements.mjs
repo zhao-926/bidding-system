@@ -7,6 +7,8 @@
 import { AuctionSystem, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE } from '../../web/js/core/AuctionSystem.js';
 import { AVLTree } from '../../web/js/core/AVLTree.js';
 import { BST } from '../../web/js/core/BST.js';
+import { MaxHeap } from '../../web/js/core/MaxHeap.js';
+import { HashMaxHeap } from './legacy/HashMaxHeap.js';
 import { DynArray } from '../../web/js/core/DynArray.js';
 import { ITEM_OPEN } from '../../web/js/core/Models.js';
 
@@ -601,6 +603,131 @@ test('結標時間樹：連續刊登結標時間依序遞增的商品，樹高�
     const upcoming = toJsArray(sys.upcomingItems(3));
     eq('11,12,13', upcoming.join(','), '即將結標順序');
     check(sys.endTimeTree().isValid(), 'AVL 合法');
+});
+
+// ======================================================================
+// 問題 5：Heap 位置表由 HashTable 改成陣列（共用位置表、方案 A）
+// ======================================================================
+
+console.log('== 問題 5：Heap 的陣列位置表 ==');
+
+class P5Item {
+    constructor(id, amount, time) { this.id = id; this.amount = amount; this.time = time; }
+    getId() { return this.id; }
+    hasHigherPriority(other) {
+        if (this.amount !== other.amount) return this.amount > other.amount;
+        return this.time < other.time;
+    }
+}
+
+test('陣列索引版 Heap 與舊的雜湊版：隨機 push / pop / removeById，每一步與整個陣列內容都相同', () => {
+    for (let seed = 1; seed <= 5; seed++) {
+        const rng = new SimpleRandom(seed * 3571);
+        const arrayHeap = new MaxHeap();
+        const hashHeap = new HashMaxHeap();
+        let nextId = 1;
+        for (let step = 0; step < 4000; step++) {
+            const action = rng.next(100);
+            if (action < 50) {
+                const item = new P5Item(nextId++, rng.next(60), step);
+                eq(hashHeap.push(item), arrayHeap.push(item), 'push');
+            } else if (action < 62) {
+                const dup = new P5Item(1 + rng.next(nextId), 5, step);       // 重複 id 必須被拒絕
+                eq(hashHeap.push(dup), arrayHeap.push(dup), 'push 重複 id');
+            } else if (action < 75) {
+                eq(hashHeap.pop(), arrayHeap.pop(), 'pop');
+            } else {
+                const id = 1 + rng.next(nextId + 3);
+                eq(hashHeap.contains(id), arrayHeap.contains(id), 'contains');
+                eq(hashHeap.removeById(id), arrayHeap.removeById(id), 'removeById');
+            }
+            eq(hashHeap.size(), arrayHeap.size(), 'size');
+            if (step % 100 === 0) {
+                check(arrayHeap.isValid() && hashHeap.isValid(), '合法');
+                for (let i = 0; i < arrayHeap.size(); i++) eq(hashHeap.at(i).id, arrayHeap.at(i).id, '陣列第 ' + i + ' 格');
+            }
+            if (!arrayHeap.empty()) eq(hashHeap.top().id, arrayHeap.top().id, '堆頂');
+        }
+        check(arrayHeap.isValid(), '最後合法');
+        while (!arrayHeap.empty()) {
+            eq(hashHeap.top().id, arrayHeap.top().id, '依序取出的堆頂');
+            arrayHeap.pop();
+            hashHeap.pop();
+        }
+        check(hashHeap.empty(), '兩邊同時取完');
+    }
+});
+
+test('多個 Heap 共用同一張位置表：互不干擾、別人的 id 不會被誤刪、已登記的 id 不能重複加入', () => {
+    const shared = new DynArray();
+    const a = new MaxHeap();
+    const b = new MaxHeap();
+    a.useSharedPositions(shared);
+    b.useSharedPositions(shared);
+    const rng = new SimpleRandom(77);
+    const inA = []; const inB = [];
+    for (let id = 1; id <= 600; id++) {
+        const item = new P5Item(id, rng.next(100), id);
+        if (rng.next(2) === 0) { check(a.push(item), 'a.push'); inA.push(id); }
+        else { check(b.push(item), 'b.push'); inB.push(id); }
+    }
+    check(a.isValid() && b.isValid(), '合法');
+    eq(600, a.size() + b.size(), '總數');
+    for (const id of inA) {
+        check(a.contains(id), 'a 含有');
+        check(!b.contains(id), 'b 說沒有屬於 a 的 id');
+        check(!b.removeById(id), 'b 不會誤刪 a 的 id');
+    }
+    eq(inA.length, a.size(), 'a 的數量沒變');
+    const clash = new P5Item(inA[0], 1, 1);
+    check(!b.push(clash) && !a.push(clash), '已登記的 id 不能再加入');
+    check(!a.push(new P5Item(-5, 1, 1)), '負數 id 不合法');
+    for (let i = 0; i < inA.length; i += 2) check(a.removeById(inA[i]), 'a 刪除');
+    for (let i = 0; i < inB.length; i += 3) check(b.removeById(inB[i]), 'b 刪除');
+    check(a.isValid() && b.isValid(), '刪除後合法');
+    check(!a.contains(inA[0]), 'a 已刪除');
+    check(b.push(clash), 'a 刪掉之後 b 可以加入');
+    check(b.isValid(), 'b 合法');
+    a.clear();
+    check(a.empty() && b.isValid() && b.contains(clash.id), 'a.clear 不影響 b');
+});
+
+test('AuctionSystem 共用一張位置表：大量出價與撤標之後每件商品的 Heap 都合法，讀檔後也是', () => {
+    const sys = new AuctionSystem();
+    sys.registerUser('s'); sys.registerUser('a'); sys.registerUser('b');
+    for (let i = 0; i < 30; i++) sys.listItem('s', 'item', 'd', 10, 1, 100000);
+    const rng = new SimpleRandom(5);
+    for (let step = 0; step < 6000; step++) {
+        const itemId = 1 + rng.next(30);
+        const user = (rng.next(2) === 0) ? 'a' : 'b';
+        if (rng.next(4) !== 0) sys.placeBid(user, itemId, AuctionSystem.minNextBid(sys.findItem(itemId)) + rng.next(3));
+        else sys.cancelBid(user, itemId);
+    }
+    for (let itemId = 1; itemId <= 30; itemId++) check(sys.findItem(itemId).bidHeap.isValid(), '商品 ' + itemId + ' 的 Heap 合法');
+    const loaded = new AuctionSystem();
+    check(loaded.loadFromString(sys.saveToString()).ok, '讀檔');
+    for (let itemId = 1; itemId <= 30; itemId++) check(loaded.findItem(itemId).bidHeap.isValid(), '讀檔後 Heap 合法');
+    eq(sys.saveToString(), loaded.saveToString(), '存檔文字相同');
+});
+
+test('讀檔驗證出價編號：範圍、重複；nextBidId 超過上限時出價會得到明確錯誤', () => {
+    const header = 'AUCTION_V1\nnow|0\nnextItemId|3\nnextBidId|10\nuser|s\nuser|b\n' +
+        'item|1|s|t1|d|10|1|100|0||0\nitem|2|s|t2|d|10|1|100|0||0\n';
+    check(new AuctionSystem().loadFromString(header + 'bid|1|1|b|10|0|1\nbid|2|2|b|10|0|1\n').ok, '合法的檔案');
+    const sys = new AuctionSystem();
+    sys.loadSampleData();
+    const before = sys.saveToString();
+    const zero = sys.loadFromString(header + 'bid|0|1|b|10|0|1\n');
+    check(!zero.ok && zero.message.includes('出價編號超出範圍'), '編號 0 不合法');
+    check(!sys.loadFromString(header + 'bid|2000000000|1|b|10|0|1\n').ok, '超過上限，不會配置巨大的陣列');
+    const dup = sys.loadFromString(header + 'bid|5|1|b|10|0|1\nbid|5|2|b|10|0|1\n');
+    check(!dup.ok && dup.message.includes('出價編號重複'), '不同商品的同一個 id');
+    eq(before, sys.saveToString(), '失敗不會破壞現有資料');
+    const full = new AuctionSystem();
+    check(full.loadFromString('AUCTION_V1\nnow|0\nnextItemId|2\nnextBidId|10000001\nuser|s\nuser|b\n' +
+        'item|1|s|t1|d|10|1|100|0||0\n').ok, '載入 nextBidId 超過上限的檔案');
+    const r = full.placeBid('b', 1, 50);
+    check(!r.ok && r.message.includes('已達上限'), '出價得到明確錯誤');
 });
 
 // ---------------------------------------------------------------- 結果
