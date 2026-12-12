@@ -5,7 +5,7 @@
 //   HashTable<string, User>       使用者名稱 -> 使用者          （F1、F13）
 //   Item::bidHeap  (MaxHeap)      每件商品的有效出價，堆頂=最高價 （F5、F6、F8、F11）
 //   Item::bidHistory (LinkedList) 每件商品的出價歷史             （F7）
-//   BST<ItemKey, int>             進行中商品，依 (結標時間, ID) 排序（F9、F10、F11）
+//   AVLTree<ItemKey, int>         進行中商品，依 (結標時間, ID) 排序（F9、F10、F11；AVL 自平衡，樹高 O(log n)）
 //   DynArray                      商品清單、使用者清單、我的頁面   （F4、F13）
 //   mergeSort                     商品列表排序                   （F12）
 //
@@ -16,7 +16,7 @@
 
 #include <string>
 
-#include "BST.h"
+#include "AVLTree.h"
 #include "DynArray.h"
 #include "HashTable.h"
 #include "MergeSort.h"
@@ -58,7 +58,7 @@ class AuctionSystem {
 public:
     AuctionSystem();
 
-    // 不允許複製（內含 BST）
+    // 不允許複製（內含 AVLTree）
     AuctionSystem(const AuctionSystem&) = delete;
     AuctionSystem& operator=(const AuctionSystem&) = delete;
 
@@ -82,7 +82,7 @@ public:
     // ---------------- F2、F3、F4 商品 ----------------
 
     // 刊登商品；durationMinutes 為從「現在」起算的拍賣時長（分鐘）。成功時 Result.id = 新商品 ID
-    // O(log n) average（HashTable 插入 O(1) + BST 插入 O(log n)）
+    // O(log n + L) average（HashTable 插入 O(1) + AVL 插入 O(log n) + 標題倒排索引 O(L)）
     Result listItem(const std::string& seller, const std::string& title,
                     const std::string& description, long long startPrice,
                     long long minIncrement, long long durationMinutes);
@@ -137,10 +137,10 @@ public:
     // O(m)
     DynArray<Bid> bidHistory(int itemId) const;
 
-    // ---------------- F9、F10 BST 查詢 ----------------
+    // ---------------- F9、F10 結標時間樹（AVL）查詢 ----------------
 
     // F9：即將結標列表（進行中商品，依結標時間由近到遠），最多回傳 maxCount 件（<=0 代表全部）
-    // O(h + k)（BST 中序走訪，取到 maxCount 件就提早停止；<=0 要全部時 O(n)）。問題 2 改善前為 O(n)
+    // O(log n + k)（AVL 中序走訪，取到 maxCount 件就提早停止；<=0 要全部時 O(n)）。問題 2 改善前為 O(n)
     DynArray<int> upcomingItems(int maxCount) const;
 
     // F10：結標時間落在 [t1, t2] 的進行中商品（依結標時間由近到遠）
@@ -208,7 +208,7 @@ public:
     double itemTableLoadFactor() const { return items_.loadFactor(); }
     // O(n + bucket 數)
     int itemTableMaxChain() const { return items_.maxChainLength(); }
-    // O(n)
+    // O(1)（AVL 每個節點都存高度）；改善前（BST）為 O(n)
     int endTimeTreeHeight() const { return endTimeTree_.height(); }
     // O(1)
     int endTimeTreeSize() const { return endTimeTree_.size(); }
@@ -221,7 +221,7 @@ private:
     HashTable<std::string, User> users_;        // 使用者名稱 -> 使用者
     DynArray<int> itemOrder_;                   // 依刊登順序的商品 ID
     DynArray<std::string> userNames_;           // 依註冊順序的使用者名稱
-    BST<ItemKey, int> endTimeTree_;             // 進行中商品：(結標時間, ID) -> 商品 ID
+    AVLTree<ItemKey, int> endTimeTree_;         // 進行中商品：(結標時間, ID) -> 商品 ID（AVL 自平衡，樹高 O(log n)）
     DynArray<int> lastClosed_;                  // 最近一次結標的商品 ID
     // 【問題 3】標題倒排索引：token（小寫標題的單一字元 unigram、相鄰兩字元 bigram）-> 含有它的商品「在 itemOrder_ 的位置」
     // （遞增排列）。不存檔，listItem 時加入、reset 時清空、讀檔時隨商品重建；商品不會被刪除，所以只增不減

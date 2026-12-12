@@ -3,12 +3,12 @@
 // 使用到的資料結構：
 //   HashTable(商品 ID -> Item)、HashTable(使用者名稱 -> User)、
 //   Item.bidHeap（MaxHeap，最高出價）、Item.bidHistory（LinkedList，出價歷史）、
-//   BST（進行中商品依 (結標時間, ID) 排序）、DynArray（清單）、mergeSort（排序）。
+//   AVLTree（進行中商品依 (結標時間, ID) 排序；AVL 自平衡，樹高 O(log n)）、DynArray（清單）、mergeSort（排序）。
 //
 // 所有可能失敗的操作都回傳 Result = { ok, message, id }，錯誤訊息為中文，不丟例外。
 // 存檔格式與 C++ 版完全相同（見 saveToString）。
 
-import { BST } from './BST.js';
+import { AVLTree } from './AVLTree.js';
 import { DynArray } from './DynArray.js';
 import { HashTable, hashInt, hashString } from './HashTable.js';
 import { mergeSort } from './MergeSort.js';
@@ -240,7 +240,7 @@ export class AuctionSystem {
         this._users = new HashTable(hashString);       // 使用者名稱 -> User
         this._itemOrder = new DynArray();              // 依刊登順序的商品 ID
         this._userNames = new DynArray();              // 依註冊順序的使用者名稱
-        this._endTimeTree = new BST(itemKeyLess);      // 進行中商品：ItemKey -> 商品 ID
+        this._endTimeTree = new AVLTree(itemKeyLess);  // 進行中商品：ItemKey -> 商品 ID（AVL 自平衡）
         this._lastClosed = new DynArray();             // 最近一次結標的商品 ID
         // 【問題 3】標題倒排索引：token（小寫標題的單一字元 unigram、相鄰兩字元 bigram）-> 含有它的商品
         // 「在 _itemOrder 的位置」（遞增排列的 DynArray）。不存檔，listItem 時加入、reset 時清空、讀檔時隨商品重建
@@ -295,7 +295,7 @@ export class AuctionSystem {
     // ---------------- F2、F3、F4 商品 ----------------
 
     // 刊登商品；durationMinutes 為從「現在」起算的拍賣時長（分鐘）。成功時 result.id = 新商品 ID
-    // O(log n + L) average（HashTable 插入 O(1) + BST 插入 O(log n) + 標題倒排索引 O(L)，L = 標題長度）
+    // O(log n + L) average（HashTable 插入 O(1) + AVL 插入 O(log n) + 標題倒排索引 O(L)，L = 標題長度）
     listItem(seller, title, description, startPrice, minIncrement, durationMinutes) {
         const sellerUser = this._users.find(seller);
         if (sellerUser === null) {
@@ -327,7 +327,7 @@ export class AuctionSystem {
         this._items.insert(item.itemId, item);                                        // Hash Table：ID -> 商品
         this._indexTitle(item.title, this._itemOrder.size());                         // 倒排索引：標題 token -> 位置
         this._itemOrder.pushBack(item.itemId);                                        // 刊登順序
-        this._endTimeTree.insert(new ItemKey(item.endTime, item.itemId), item.itemId);   // BST：依結標時間
+        this._endTimeTree.insert(new ItemKey(item.endTime, item.itemId), item.itemId);   // AVL：依結標時間
         sellerUser.sellingItems.pushBack(item.itemId);
         return success('商品刊登成功，編號 #' + item.itemId, item.itemId);
     }
@@ -614,10 +614,10 @@ export class AuctionSystem {
         return history;
     }
 
-    // ---------------- F9、F10 BST 查詢 ----------------
+    // ---------------- F9、F10 結標時間樹（AVL）查詢 ----------------
 
     // F9：即將結標列表（進行中商品，依結標時間由近到遠），最多 maxCount 件（<=0 代表全部）
-    // O(h + k)（BST 中序走訪，取到 maxCount 件就提早停止；<=0 要全部時 O(n)）。問題 2 改善前為 O(n)
+    // O(log n + k)（AVL 中序走訪，取到 maxCount 件就提早停止；<=0 要全部時 O(n)）。問題 2 改善前為 O(n)
     upcomingItems(maxCount) {
         const result = new DynArray();
         if (maxCount <= 0) {
@@ -665,7 +665,7 @@ export class AuctionSystem {
         }
     }
 
-    // 把 BST 中所有 endTime <= now 的商品依序取出（最早的先）並結標
+    // 把 AVL 樹中所有 endTime <= now 的商品依序取出（最早的先）並結標
     // O(k log n)
     _closeExpiredItems() {
         while (true) {
@@ -955,7 +955,7 @@ export class AuctionSystem {
     // O(1)
     userTable() { return this._users; }
 
-    // 進行中商品的 BST
+    // 進行中商品的 AVL 樹（結標時間樹）
     // O(1)
     endTimeTree() { return this._endTimeTree; }
 }

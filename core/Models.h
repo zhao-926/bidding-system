@@ -39,7 +39,7 @@ struct Bid {
     }
 };
 
-// 商品在 BST 裡的排序鍵：(結標時間, 商品ID)
+// 商品在 AVL 樹（結標時間樹）裡的排序鍵：(結標時間, 商品ID)
 // 只用結標時間會有「兩件商品同時結標」而 key 重複的問題，所以加上商品 ID 當第二層比較。
 struct ItemKey {
     long long endTime;

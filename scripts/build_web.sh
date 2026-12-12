@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.." || exit 1
 missing=0
 for file in web/index.html web/style.css web/app.js \
             web/js/core/DynArray.js web/js/core/LinkedList.js web/js/core/HashTable.js \
-            web/js/core/MaxHeap.js web/js/core/BST.js web/js/core/MergeSort.js \
+            web/js/core/MaxHeap.js web/js/core/BST.js web/js/core/AVLTree.js web/js/core/MergeSort.js \
             web/js/core/Models.js web/js/core/AuctionSystem.js; do
     if [ ! -f "$file" ]; then
         echo "build_web: 缺少檔案 $file" >&2

@@ -16,11 +16,13 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | **LinkedList<T>** | pushFront | O(1) | 單向串列，新出價插在頭 |
 | | forEach / find | O(n) | 由新到舊走訪 |
 | | size | O(1) | 插入時維護計數 |
-| **BST<K,V>** | insert / find / remove | 平均 O(log n)，最差 O(n) | key = (結標時間, 商品ID) 避免重複；remove 處理 0／1／2 個子節點；全部以迴圈實作，退化成鏈也不會 stack overflow |
+| **BST<K,V>**（問題 1 之後只作為對照組保留） | insert / find / remove | 平均 O(log n)，最差 O(n) | 沒有自平衡，依序插入會退化成鏈；全部以迴圈實作，退化成鏈也不會 stack overflow |
+| **AVLTree<K,V>**（結標時間樹實際使用） | insert / find / remove / popMin / peekMin | **最差 O(log n)** | key = (結標時間, 商品ID) 避免重複；每個節點存高度，沿路徑回溯檢查平衡因子，做 LL／RR／LR／RL 旋轉；樹高 ≤ 約 1.44·log₂ n |
+| | height | O(1) | 讀根節點的高度（BST 版要 O(n)） |
 | | inorder | O(n) | 迴圈 + 自己的堆疊（DynArray） |
-| | inorderWhile | O(h + k) | 可提早停止的中序走訪（callback 回傳 false 就結束），「即將結標前 8 件」不必走完整棵樹 |
+| | inorderWhile | O(log n + k)（BST 為 O(h + k)） | 可提早停止的中序走訪（callback 回傳 false 就結束），「即將結標前 8 件」不必走完整棵樹 |
 | | rangeQuery | O(log n + k) | 剪枝：太小的連同左子樹跳過、超過上界就結束 |
-| | popMin / peekMin | O(h) | 一路往左走到底 |
+| | popMin / peekMin | O(h)；AVL 為 O(log n) | 一路往左走到底 |
 | **DynArray<T>** | pushBack | 攤銷 O(1) | 容量翻倍 |
 | | get / set | O(1) | 含邊界檢查 |
 | | removeAt / contains | O(n) | 後面的元素往前補位／線性搜尋 |
@@ -31,7 +33,7 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | 功能 | 使用的資料結構 | 複雜度 |
 |---|---|---|
 | F1 註冊使用者 | HashTable.insert | O(1) 平均 |
-| F2 刊登商品 | HashTable.insert + BST.insert | O(log n) 平均 |
+| F2 刊登商品 | HashTable.insert + AVLTree.insert | O(log n) 平均 |
 | F3 依 ID 查商品 | HashTable.find | O(1) 平均 |
 | F4 關鍵字搜尋 | 標題倒排索引（HashTable：字元 unigram／bigram → 商品位置 DynArray）取交集，再對候選做子字串比對 | O(t·log n + c·m)，c = 最短 posting list 長度（問題 3 改善前為 O(n·m)；空關鍵字＝全部列出仍 O(n)） |
 | F2 刊登商品（索引部分） | titleIndex_.addPosting（每個字元一筆 unigram、相鄰兩字元一筆 bigram） | O(L) 平均，L = 標題長度 |
@@ -39,9 +41,9 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 | F6 查最高出價 | MaxHeap.top | O(1) |
 | F7 查出價歷史 | LinkedList 走訪 | O(m) |
 | F8 撤回出價 | HashTable（有效出價索引，取自己最新的）+ MaxHeap.removeById | O(log n)（問題 4 改善前為 O(m + log n)） |
-| F9 即將結標列表 | BST.inorderWhile（取到 maxCount 件就提早停止） | O(h + k)（問題 2 改善前為 O(n)） |
-| F10 時段範圍查詢 | BST.rangeQuery | O(log n + k) |
-| F11 結標 | BST.popMin（每件）+ MaxHeap.top | O(k log n)（k 件到期） |
+| F9 即將結標列表 | AVLTree.inorderWhile（取到 maxCount 件就提早停止） | O(log n + k)（問題 2 改善前為 O(n)） |
+| F10 時段範圍查詢 | AVLTree.rangeQuery | O(log n + k) |
+| F11 結標 | AVLTree.popMin（每件）+ MaxHeap.top | O(k log n)（k 件到期，問題 1 改善前最差 O(k·n)） |
 | F12 商品排序 | mergeSort | O(n log n) |
 | F12 搜尋＋排序（sortedSearch） | searchItems + mergeSort（只排序符合的 k 件） | O(搜尋 + k log k)（問題 2 改善前為 O(n log n)） |
 | F13 我的頁面 | HashTable.find + DynArray 走訪 | O(1) 平均 + O(k) |
@@ -58,8 +60,8 @@ C++（`core/`）與 JavaScript（`web/js/core/`）兩個版本的複雜度相同
 **ID／使用者名稱查詢 → Hash Table**
 所有操作都要「先用 ID 或名字找到物件」，Hash Table 平均 O(1)，比有序結構的 O(log n) 更快。我們不需要它保持順序（順序由 BST 與 DynArray 各自負責）。
 
-**依結標時間 → BST**
-「即將結標」、「時段範圍查詢」、「結標時取出最早到期的」三件事都是「依時間排序」的操作。BST 可以同時做到：插入 O(log n)、取最小 O(h)、範圍查詢 O(log n + k)、中序走訪就是排好的清單。Hash Table 做不到有序操作；排序後的陣列則插入要 O(n)。
+**依結標時間 → 平衡 BST（AVL）**
+「即將結標」、「時段範圍查詢」、「結標時取出最早到期的」三件事都是「依時間排序」的操作。AVL 樹（自平衡的 BST）可以同時做到：插入 O(log n)、取最小 O(log n)、範圍查詢 O(log n + k)、中序走訪就是排好的清單，而且最差情況也不會退化。Hash Table 做不到有序操作；排序後的陣列則插入要 O(n)。
 
 **商品列表排序 → Merge Sort**
 O(n log n) 且**穩定**：價格相同的商品會維持原本的刊登順序，且先依次要欄位、再依主要欄位排序時不會被打亂（測試中有專門驗證）。代價是需要 O(n) 額外空間。
@@ -69,14 +71,14 @@ O(n log n) 且**穩定**：價格相同的商品會維持原本的刊登順序�
 **關鍵字搜尋（F4）：原本是 O(n·m) 的線性掃描，問題 3 已改成倒排索引。**
 當初的取捨：商品數量不大，掃描最簡單、也沒有「刊登時還要維護索引」的額外成本。現在改為**倒排索引**（inverted index）：刊登商品時，把小寫標題切成「字元」（C++ 以 UTF-8 字元切分、JS 以 code point 切分，兩版斷詞一致），每個字元建一筆 unigram、相鄰兩字元建一筆 bigram，存在 `HashTable<token, DynArray<商品位置>>`（位置遞增，天生依刊登順序）。搜尋時把關鍵字切成同樣的 token，從最短的 posting list 開始、對其他清單二分搜尋取交集，得到候選，最後**再用原本的子字串比對驗證**，所以結果與舊版逐筆相同（索引只負責縮小範圍；若關鍵字是標題的子字串，它的每組相鄰字元必然也在標題中相鄰出現，所以不會漏）。商品不會被刪除，索引只增不減；索引不存檔，讀檔時重建。代價是每件商品多 O(L) 的索引時間與額外記憶體。實測（n = 100,000）：稀有關鍵字（10 筆符合）5 次查詢由 ≈ 65 ms 降到 ≈ 0.02 ms；符合 10% 商品時仍有 ≈ 11 倍。
 
-**BST 最差情況退化成 O(n)。**
-本專題的 BST 只存「進行中」的商品，結標後即移除，所以節點數有限；但如果連續刊登相同時長的商品，結標時間會遞增，樹就會變得瘦長。效能對照中，依序插入 100,000 筆時 BST 比 `std::map`（紅黑樹）慢約 1,800 倍（樹高 = n）；隨機順序則與 `std::map` 同量級（見下節）。改進方向是改用**自平衡**的 AVL 樹或紅黑樹，保證 O(log n)。
+**BST 最差情況退化成 O(n)（問題 1：已改善，改用 AVL 樹）。**
+原本結標時間樹是沒有自平衡的 BST：只要連續刊登相同時長的商品（結標時間依序遞增），樹就退化成鏈，insert／popMin 全部 O(n)；效能對照中，依序插入 100,000 筆時 BST 比 `std::map`（紅黑樹）慢約 2,000 倍（樹高 = n）。現在改用自刻的 **AVL 樹**（`core/AVLTree.h`、`web/js/core/AVLTree.js`）：每個節點存高度，insert／remove 後沿路徑回溯、平衡因子超出 {-1, 0, 1} 就旋轉，保證樹高 ≤ 約 1.44·log₂ n，所有操作 O(log n)（依序插入 100,000 筆：樹高 100,000 → 17、約 11 秒 → 約 7 毫秒）。取捨：隨機順序插入時 AVL 要多做旋轉，比未平衡 BST 慢約 1.5 倍，但換來任何插入順序都有保證。舊的 `BST.h` 保留作為 bench 對照與測試的比對對象。
 
 **Hash Table 的最差情況與 rehash。**
 所有 key 碰撞在同一個 bucket 時會退化成 O(n)；我們用負載因子 0.75 的 rehash 讓鏈保持很短（實測最長鏈通常只有 2–3）。單次 rehash 是 O(n)，但容量每次翻倍，所以攤銷後每次插入仍是 O(1)。
 
 **「只要一部分結果卻處理全部」（問題 2：已改善）。**
-`upcomingItems(8)` 原本用 `inorder` 走完整棵樹（O(n)）、網頁的「搜尋＋排序」原本先對全部 n 件商品 Merge Sort 再濾掉不符合的（O(n log n)）。現在 BST 有 `inorderWhile`（回呼回傳 false 就停），`upcomingItems` 取到 maxCount 件即結束，O(h + k)；新增 `sortedSearch(keyword, field, ascending, openOnly)`：先搜尋、再只對符合的 k 件做**穩定**的 Merge Sort，結果與舊做法逐筆相同（測試隨機比對）。實測（`make bench`）：n = 100,000 取前 8 件由 ≈ 201 ms（200 次查詢）降到 ≈ 0.02 ms；n = 100,000、k = 10 的搜尋＋排序由 ≈ 39 ms 降到 ≈ 4 ms。
+`upcomingItems(8)` 原本用 `inorder` 走完整棵樹（O(n)）、網頁的「搜尋＋排序」原本先對全部 n 件商品 Merge Sort 再濾掉不符合的（O(n log n)）。現在 BST 與 AVL 樹都有 `inorderWhile`（回呼回傳 false 就停），`upcomingItems` 取到 maxCount 件即結束，O(log n + k)；新增 `sortedSearch(keyword, field, ascending, openOnly)`：先搜尋、再只對符合的 k 件做**穩定**的 Merge Sort，結果與舊做法逐筆相同（測試隨機比對）。實測（`make bench`）：n = 100,000 取前 8 件由 ≈ 201 ms（200 次查詢）降到 ≈ 0.02 ms；n = 100,000、k = 10 的搜尋＋排序由 ≈ 39 ms 降到 ≈ 4 ms。
 
 **撤標的 O(m)（問題 4：已改善）。**
 原本找「自己最新的有效出價」要由新到舊掃描歷史（O(m)）。現在每件商品多一個 `activeBidsOf`（HashTable：使用者名稱 → 該使用者有效出價的堆疊，存指向歷史節點 `Bid` 的指標），撤標取堆疊最後一個，O(1) 平均 + Heap 刪除 O(log n)；出價時另用 `User::biddingSet`（HashTable 集合）取代 `DynArray::contains` 的 O(k) 判斷。兩個索引都**不存檔**，讀檔時隨出價重播重建，所以存檔格式不變。實測（`make bench`）：單一商品 100,000 筆出價、1,000 人撤標由 ≈ 489 ms 降到 ≈ 0.4 ms。

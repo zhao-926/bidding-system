@@ -231,7 +231,7 @@ Result AuctionSystem::listItem(const std::string& seller, const std::string& tit
     items_.insert(item.itemId, item);                                 // Hash Table：ID -> 商品
     indexTitle(item.title, itemOrder_.size());                        // 倒排索引：標題 token -> 位置
     itemOrder_.pushBack(item.itemId);                                 // 刊登順序
-    endTimeTree_.insert(ItemKey(item.endTime, item.itemId), item.itemId);  // BST：依結標時間
+    endTimeTree_.insert(ItemKey(item.endTime, item.itemId), item.itemId);  // AVL：依結標時間
     sellerUser->sellingItems.pushBack(item.itemId);
     return Result::success("商品刊登成功，編號 #" + std::to_string(item.itemId), item.itemId);
 }
@@ -515,10 +515,10 @@ DynArray<Bid> AuctionSystem::bidHistory(int itemId) const {
 }
 
 // ======================================================================
-// F9、F10 BST 查詢
+// F9、F10 結標時間樹（AVL）查詢
 // ======================================================================
 
-// O(h + k)（k = min(maxCount, 進行中商品數)；maxCount <= 0 要全部時為 O(n)）
+// O(log n + k)（k = min(maxCount, 進行中商品數)；maxCount <= 0 要全部時為 O(n)）
 // 【問題 2 改善】原本走訪整棵樹 O(n)，回呼只是不再加入結果；現在取到 maxCount 件就提早停止
 DynArray<int> AuctionSystem::upcomingItems(int maxCount) const {
     DynArray<int> result;
@@ -564,7 +564,7 @@ void AuctionSystem::closeItem(int itemId) {
     }
 }
 
-// 把 BST 中所有 endTime <= now 的商品依序取出（最早的先）並結標
+// 把 AVL 樹中所有 endTime <= now 的商品依序取出（最早的先）並結標
 // O(k log n)
 void AuctionSystem::closeExpiredItems() {
     ItemKey key;

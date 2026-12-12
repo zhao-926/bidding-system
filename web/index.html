@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>二手交易競標平台</title>
-  <meta name="description" content="資料結構期末專題：以自刻 Hash Table、Max-Heap、Linked List、BST、Merge Sort 實作的二手交易競標平台">
+  <meta name="description" content="資料結構期末專題：以自刻 Hash Table、Max-Heap、Linked List、AVL 樹、倒排索引、Merge Sort 實作的二手交易競標平台">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -115,11 +115,11 @@
 
   <aside class="side-col" aria-label="側欄">
     <section class="panel">
-      <h2>即將結標 <span class="tag">BST 中序走訪</span></h2>
+      <h2>即將結標 <span class="tag">AVL 中序走訪</span></h2>
       <ol id="upcomingList" class="mini-list"></ol>
     </section>
     <section class="panel">
-      <h2>時段範圍查詢 <span class="tag">BST rangeQuery</span></h2>
+      <h2>時段範圍查詢 <span class="tag">AVL rangeQuery</span></h2>
       <form id="rangeForm" class="range-form">
         <label>從第 <input name="t1" type="number" step="1" required value="0" aria-label="起始分鐘"> 分</label>
         <label>到第 <input name="t2" type="number" step="1" required value="180" aria-label="結束分鐘"> 分</label>

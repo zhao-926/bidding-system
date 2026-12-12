@@ -133,15 +133,15 @@ static void benchP4ExampleB() {
 //   改善後：inorderWhile 取到 8 件就停（O(h + k)）
 static void benchP2ExampleA() {
     BeforeAfterTable& table = newImproveTable(
-        "問題 2 例子 A：BST 中取「即將結標」前 8 件（每個數字 = 連續查詢 200 次的總時間）",
+        "問題 2 例子 A：結標時間樹（AVL）中取「即將結標」前 8 件（每個數字 = 連續查詢 200 次的總時間）",
         "inorder 走訪全部", "inorderWhile 提早停止",
-        "網頁每次重繪都會呼叫一次 `upcomingItems(8)`。改善前 O(n)，改善後 O(h + 8)。");
+        "網頁每次重繪都會呼叫一次 `upcomingItems(8)`。改善前 O(n)，改善後 O(log n + 8)。");
     const int sizes[] = {1000, 10000, 100000};
     const int queries = 200;
     for (int s = 0; s < 3; s++) {
         int n = sizes[s];
         std::vector<int> keys = makeRandomKeys(n, 5);
-        BST<ItemKey, int> tree;
+        AVLTree<ItemKey, int> tree;                 // AuctionSystem 實際使用的結構
         for (int i = 0; i < n; i++) tree.insert(ItemKey(keys[i], i), i);
         int reps = repsFor(n);
         double before = bestOfMs(reps, [&] {

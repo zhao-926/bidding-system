@@ -5,6 +5,7 @@
 // 測試檔可以自由使用 JS 內建陣列（限制只針對 web/js/core/）。
 
 import { AuctionSystem, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE } from '../../web/js/core/AuctionSystem.js';
+import { AVLTree } from '../../web/js/core/AVLTree.js';
 import { BST } from '../../web/js/core/BST.js';
 import { DynArray } from '../../web/js/core/DynArray.js';
 import { ITEM_OPEN } from '../../web/js/core/Models.js';
@@ -437,6 +438,169 @@ test('隨機標題與關鍵字：倒排索引搜尋與舊的線性掃描逐筆�
         }
         check(totalMatches > 500, '測試真的有東西可比');
     }
+});
+
+// ======================================================================
+// 問題 1：BST 退化 → AVL 樹
+// ======================================================================
+
+console.log('== 問題 1：AVL 樹 ==');
+
+const numLess = (a, b) => a < b;
+
+// AVL 保證 height <= 1.4405 * log2(n + 2) - 0.3277
+function avlHeightBound(n) {
+    return Math.floor(1.4405 * Math.log2(n + 2)) + 1;
+}
+
+test('AVL 基本操作：insert 更新、find、peekMin、popMin、remove', () => {
+    const tree = new AVLTree(numLess);
+    check(tree.empty(), '一開始為空');
+    eq(0, tree.height(), '空樹高度');
+    check(tree.isValid(), '空樹合法');
+    check(tree.insert(5, 50), '新增 5');
+    check(tree.insert(3, 30), '新增 3');
+    check(tree.insert(8, 80), '新增 8');
+    check(!tree.insert(5, 55), '已存在：更新並回傳 false');
+    eq(3, tree.size(), 'size');
+    eq(55, tree.find(5), '更新後的值');
+    check(tree.find(4) === null, '找不到回傳 null');
+    check(tree.contains(8), 'contains');
+    eq(2, tree.height(), '樹高 2');
+    check(tree.peekMin().key === 3, 'peekMin');
+    eq(3, tree.size(), 'peek 不刪除');
+    const min = tree.popMin();
+    check(min.key === 3 && min.value === 30, 'popMin');
+    check(!tree.remove(3), '已被 popMin 拿掉');
+    check(tree.remove(8) && tree.remove(5), '刪除');
+    check(tree.empty() && tree.popMin() === null && tree.peekMin() === null, '空樹');
+    check(tree.isValid(), '合法');
+});
+
+test('AVL 四種旋轉 LL / RR / LR / RL：根是中間值、樹高 2', () => {
+    for (const order of [[30, 20, 10], [10, 20, 30], [30, 10, 20], [10, 30, 20]]) {
+        const tree = new AVLTree(numLess);
+        for (const k of order) tree.insert(k, k);
+        eq(2, tree.height(), '樹高');
+        check(tree.isValid(), '合法');
+        const keys = [];
+        tree.inorder((k) => keys.push(k));
+        eq('10,20,30', keys.join(','), '中序');
+        eq(20, tree.layout().get(1).key, 'layout 第 2 個（中序名次 1）是 20');
+        let rootCount = 0;
+        const rows = tree.layout();
+        for (let i = 0; i < rows.size(); i++) if (rows.get(i).depth === 1) { rootCount++; eq(20, rows.get(i).key, '根是 20'); }
+        eq(1, rootCount, '只有一個根');
+    }
+});
+
+test('依序插入（BST 的最壞情況）：樹高是 O(log n)，中序有序', () => {
+    for (let direction = 0; direction < 2; direction++) {
+        const tree = new AVLTree(numLess);
+        const n = 20000;
+        for (let i = 0; i < n; i++) {
+            tree.insert(direction === 0 ? i : n - i, i);
+            if (i % 997 === 0) check(tree.isValid(), '插入過程中合法');
+        }
+        eq(n, tree.size(), 'size');
+        check(tree.isValid(), '合法');
+        check(tree.height() <= avlHeightBound(n), '樹高 ' + tree.height() + ' <= ' + avlHeightBound(n));
+        check(tree.height() >= 15, '至少 15 層');
+        let previous = -1;
+        let sorted = true;
+        tree.inorder((k) => { if (k <= previous) sorted = false; previous = k; });
+        check(sorted, '中序嚴格遞增');
+    }
+    const bst = new BST(numLess);
+    const avl = new AVLTree(numLess);
+    for (let i = 0; i < 2000; i++) { bst.insert(i, i); avl.insert(i, i); }
+    eq(2000, bst.height(), '舊 BST 退化成鏈');
+    check(avl.height() <= 15, 'AVL 樹高 ' + avl.height());
+});
+
+test('AVL 與 Map（暴力解）隨機比對：每一步結果相同、平衡因子合法', () => {
+    for (let seed = 1; seed <= 5; seed++) {
+        const rng = new SimpleRandom(seed * 7741);
+        const tree = new AVLTree(numLess);
+        const model = new Map();
+        const minKey = () => { let m = null; for (const k of model.keys()) if (m === null || k < m) m = k; return m; };
+        for (let step = 0; step < 4000; step++) {
+            const action = rng.next(100);
+            const key = rng.next(800);
+            if (action < 45) {
+                eq(!model.has(key), tree.insert(key, step), 'insert 回傳值');
+                model.set(key, step);
+            } else if (action < 80) {
+                eq(model.delete(key), tree.remove(key), 'remove 回傳值');
+            } else if (action < 90) {
+                const got = tree.popMin();
+                const m = minKey();
+                if (m === null) check(got === null, '空樹 popMin');
+                else { check(got !== null && got.key === m && got.value === model.get(m), 'popMin 內容'); model.delete(m); }
+            } else if (action < 95) {
+                const got = tree.peekMin();
+                const m = minKey();
+                check(m === null ? got === null : (got !== null && got.key === m), 'peekMin');
+            } else {
+                const got = tree.find(key);
+                check(model.has(key) ? got === model.get(key) : got === null, 'find');
+            }
+            eq(model.size, tree.size(), 'size');
+            if (step % 50 === 0) check(tree.isValid(), '第 ' + step + ' 步後合法');
+        }
+        check(tree.isValid(), '最後合法');
+        check(tree.height() <= avlHeightBound(tree.size()), '樹高上限');
+        const keys = [...model.keys()].sort((a, b) => a - b);
+        const got = [];
+        tree.inorder((k, v) => { got.push(k); check(model.get(k) === v, '值相同'); });
+        eq(keys.join(','), got.join(','), '中序 == 排序後的 Map 鍵');
+    }
+});
+
+test('AVL 與舊 BST：rangeQuery、inorderWhile 結果相同', () => {
+    const rng = new SimpleRandom(2024);
+    const avl = new AVLTree(numLess);
+    const bst = new BST(numLess);
+    for (let i = 0; i < 1500; i++) {
+        const key = rng.next(3000);
+        avl.insert(key, i);
+        bst.insert(key, i);
+        if (i % 4 === 3) {
+            const removeKey = rng.next(3000);
+            eq(bst.remove(removeKey), avl.remove(removeKey), 'remove 回傳值');
+        }
+    }
+    eq(bst.size(), avl.size(), 'size');
+    check(avl.isValid(), '合法');
+    for (let round = 0; round < 200; round++) {
+        const low = rng.next(3000);
+        const high = low + rng.next(500);
+        const a = []; const b = [];
+        avl.rangeQuery(low, high, (k) => a.push(k));
+        bst.rangeQuery(low, high, (k) => b.push(k));
+        eq(b.join(','), a.join(','), 'rangeQuery ' + low + '..' + high);
+    }
+    for (let limit = 0; limit < 40; limit++) {
+        const a = []; const b = [];
+        avl.inorderWhile((k) => { a.push(k); return a.length < limit; });
+        bst.inorderWhile((k) => { b.push(k); return b.length < limit; });
+        eq(b.join(','), a.join(','), 'inorderWhile ' + limit);
+    }
+});
+
+test('結標時間樹：連續刊登結標時間依序遞增的商品，樹高仍是 O(log n)', () => {
+    const sys = new AuctionSystem();
+    sys.registerUser('seller');
+    const n = 4000;
+    for (let i = 1; i <= n; i++) check(sys.listItem('seller', 'item', 'd', 10, 1, i).ok, '刊登');
+    eq(n, sys.endTimeTree().size(), '節點數');
+    check(sys.endTimeTree().height() <= avlHeightBound(n), '樹高 ' + sys.endTimeTree().height());
+    check(sys.endTimeTree().height() < 20, '未平衡 BST 會是 4000');
+    sys.advanceTime(10);
+    eq(n - 10, sys.endTimeTree().size(), '結標 10 件後');
+    const upcoming = toJsArray(sys.upcomingItems(3));
+    eq('11,12,13', upcoming.join(','), '即將結標順序');
+    check(sys.endTimeTree().isValid(), 'AVL 合法');
 });
 
 // ---------------------------------------------------------------- 結果
