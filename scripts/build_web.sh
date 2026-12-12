@@ -33,5 +33,6 @@ fi
 
 node tests/js/test_core.mjs || exit 1
 node tests/js/test_improvements.mjs || exit 1
+node tests/js/test_web_flow.mjs || exit 1
 echo "build_web: OK（web/ 檔案齊全、JS 核心測試通過）"
 echo "本機預覽：python -m http.server -d web 8000"

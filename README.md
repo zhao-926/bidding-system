@@ -13,7 +13,7 @@
 
 ![商品列表](docs/images/list.png)
 
-| 商品詳情（出價、出價歷史） | 資料結構檢視（Heap／Hash Table／BST） |
+| 商品詳情（出價、出價歷史） | 資料結構檢視（Heap／Hash Table／AVL 樹） |
 |---|---|
 | ![商品詳情](docs/images/detail.png) | ![資料結構檢視](docs/images/datastructures.png) |
 
@@ -23,12 +23,13 @@
 
 | 資料結構 | 用在哪裡 | 檔案 |
 |---|---|---|
-| **Hash Table**（separate chaining、rehash） | 商品 ID → 商品、使用者名稱 → 使用者、bidId → Heap 位置 | `core/HashTable.h` |
-| **Max-Heap**（Priority Queue，支援任意刪除） | 每件商品目前的最高出價；撤標 | `core/MaxHeap.h` |
+| **Hash Table**（separate chaining、rehash） | 商品 ID → 商品、使用者名稱 → 使用者；**標題倒排索引**（關鍵字搜尋）；**有效出價索引**與「是否出價過」集合（撤標、出價判斷） | `core/HashTable.h` |
+| **Max-Heap**（Priority Queue，支援任意刪除） | 每件商品目前的最高出價；撤標。bidId → 位置用**全系統共用的陣列**直接定址 | `core/MaxHeap.h` |
 | **Linked List**（單向） | 每件商品的出價歷史（新的插在最前面） | `core/LinkedList.h` |
-| **BST**（二元搜尋樹） | 進行中商品依 (結標時間, ID) 排序：即將結標、範圍查詢、結標 | `core/BST.h` |
-| **Merge Sort**（穩定） | 商品列表依價格／出價數／結標時間排序 | `core/MergeSort.h` |
-| **Dynamic Array** | Heap 底層、各種清單 | `core/DynArray.h` |
+| **AVL 樹**（自平衡 BST） | 進行中商品依 (結標時間, ID) 排序：即將結標、範圍查詢、結標；最後一刻出價時「刪除舊 key、插入新 key」延長結標 | `core/AVLTree.h` |
+| BST（二元搜尋樹，未平衡） | 原本的結標時間樹，改用 AVL 後只作為 bench／測試的對照組保留 | `core/BST.h` |
+| **Merge Sort**（穩定） | 商品列表依價格／出價數／結標時間排序（搜尋後只排序符合的 k 件） | `core/MergeSort.h` |
+| **Dynamic Array** | Heap 底層與位置表、各種清單、倒排索引的 posting list | `core/DynArray.h` |
 
 > 規範：`core/`（C++）與 `web/js/core/`（JavaScript）**禁止使用內建容器與內建排序**（STL 的 `vector`、`map`、`priority_queue`、`std::sort`…；JS 的 `Map`、`Set`、`Array.prototype.sort`…）。`make check` 會自動檢查。STL 只出現在 `bench/`，當效能對照組。
 > 每個公開操作都在函式上方註解標明時間複雜度，彙整見 [`docs/complexity.md`](docs/complexity.md)。
@@ -37,17 +38,32 @@
 
 | 編號 | 功能 | 編號 | 功能 |
 |---|---|---|---|
-| F1 | 註冊／切換使用者 | F9 | 即將結標列表（BST 中序走訪） |
-| F2 | 刊登商品 | F10 | 結標時段範圍查詢（BST） |
+| F1 | 註冊／切換使用者 | F9 | 即將結標列表（AVL 樹中序走訪，取夠就停） |
+| F2 | 刊登商品 | F10 | 結標時段範圍查詢（AVL 樹） |
 | F3 | 依 ID 查商品（Hash Table） | F11 | 結標／流標 |
-| F4 | 關鍵字搜尋 | F12 | 商品列表排序（Merge Sort） |
-| F5 | 出價（起標價、最小加價、賣家不能出價…） | F13 | 我的頁面（我賣的／出價的／得標的） |
+| F4 | 關鍵字搜尋（倒排索引） | F12 | 商品列表排序（Merge Sort） |
+| F5 | 出價（起標價、最小加價、賣家不能出價…；結標前 5 分鐘內出價會自動延長結標） | F13 | 我的頁面（我賣的／出價的／得標的） |
 | F6 | 查目前最高出價（Heap 堆頂） | F14 | 模擬時鐘快轉 |
 | F7 | 查出價歷史（Linked List） | F15 | 存檔／讀檔 |
-| F8 | 撤回出價（Heap 任意刪除） | F16 | 重設為範例資料（5 人、20 件商品、45 筆出價） |
+| F8 | 撤回出價（Heap 任意刪除；結標前 10 分鐘內不可撤標） | F16 | 重設為範例資料（5 人、20 件商品、45 筆出價） |
 
-所有錯誤（出價太低、已結標、找不到商品…）都會回傳明確的中文訊息，不會 crash。
+所有錯誤（出價太低、已結標、找不到商品、結標前不可撤標…）都會回傳明確的中文訊息，不會 crash。
 **時間使用「模擬時鐘」**：Demo 時可以一鍵快轉到下一個結標時間，不用真的等。
+
+---
+
+## 發現問題與改進
+
+完成基本功能後，我們回頭檢查自己的演算法，找出 6 個問題並逐一改進；每項都用 `make bench` 量測改善前後、並用「新做法 vs 舊做法」隨機比對確保結果相同（存檔格式沒有改變）。完整說明（情境、證據、解法、數據、測試）見 [`docs/discovered-problems.md`](docs/discovered-problems.md)。
+
+| # | 問題 → 解法 | 代表性結果（n = 100,000） |
+|---|---|---|
+| 1 | 結標時間樹依序插入會退化成鏈 → 改用 **AVL 自平衡樹** | 依序插入約 10.9 秒 → 7 毫秒，樹高 100,000 → 17 |
+| 2 | 只要前幾件卻處理全部 → `inorderWhile` 提早停止、**先搜尋再只排序符合的 k 件** | 即將結標前 8 件 128 → 0.02 ms |
+| 3 | 關鍵字搜尋線性掃描 O(n·m) → **倒排索引**（字元 unigram＋bigram） | 稀有關鍵字 44 → 0.01 ms |
+| 4 | 出價與撤標的線性搜尋 → **Hash Table 索引**（biddingSet、有效出價索引） | 撤標 498 → 0.2 ms |
+| 5 | Heap 位置表用雜湊 → **陣列直接定址**（全系統共用一張） | push 12.4 → 3.2 ms、pop 26.7 → 9.8 ms |
+| 6 | 撤標漏洞（bid shielding）與最後一刻搶標 → **結標前 10 分鐘不可撤標＋最後 5 分鐘出價自動延長結標**（AVL 先 remove 舊 key 再 insert 新 key） | 規則改進（有測試） |
 
 ---
 
@@ -111,7 +127,7 @@ python -m http.server -d web 8000
 ## 專案結構
 
 ```
-core/        C++ 核心：DynArray、LinkedList、HashTable、MaxHeap、BST、MergeSort、Models、AuctionSystem
+core/        C++ 核心：DynArray、LinkedList、HashTable、MaxHeap、AVLTree、BST（對照用）、MergeSort、Models、AuctionSystem
 cli/         終端機介面
 web/         網頁（index.html、style.css、app.js）與 web/js/core/（JS 版核心）
 tests/       C++ 測試（自寫框架）與 tests/js/（JS 測試）
@@ -128,7 +144,8 @@ docs/        架構圖、複雜度分析、效能報告、Demo 腳本、分工�
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | 系統架構圖與「出價」「結標」資料流程圖（Mermaid） |
 | [`docs/complexity.md`](docs/complexity.md) | 每個操作的時間複雜度、為什麼選這個資料結構、效能對照摘要 |
-| [`docs/benchmark.md`](docs/benchmark.md) | 自刻 vs STL 完整量測結果（`make bench` 產生） |
+| [`docs/benchmark.md`](docs/benchmark.md) | 自刻 vs STL 與「改善前 vs 改善後」完整量測結果（`make bench` 產生） |
+| [`docs/discovered-problems.md`](docs/discovered-problems.md) | 發現的 6 個問題與改進（情境、證據、解法、數據、測試） |
 | [`docs/demo-script.md`](docs/demo-script.md) | 3–5 分鐘錄影／口頭報告腳本 |
 | [`docs/contribution.md`](docs/contribution.md) | 分工說明（單人完成） |
 | [`HANDOFF.md`](HANDOFF.md) | 給其他開發者／AI 的交接文件 |

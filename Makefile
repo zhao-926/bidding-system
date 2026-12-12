@@ -58,6 +58,7 @@ bench: $(BUILD)/bench$(EXE)
 test-js:
 	node tests/js/test_core.mjs
 	node tests/js/test_improvements.mjs
+	node tests/js/test_web_flow.mjs
 
 web:
 	bash scripts/build_web.sh

@@ -173,8 +173,8 @@ static void printHeader() {
 }
 
 static void printMenu() {
-    std::cout << " 1. 切換／註冊使用者        8. 即將結標列表（BST）\n"
-              << " 2. 刊登商品                9. 結標時段範圍查詢（BST）\n"
+    std::cout << " 1. 切換／註冊使用者        8. 即將結標列表（AVL）\n"
+              << " 2. 刊登商品                9. 結標時段範圍查詢（AVL）\n"
               << " 3. 商品列表（可排序）     10. 我的頁面\n"
               << " 4. 關鍵字搜尋商品         11. 時鐘快轉／結標\n"
               << " 5. 查看商品詳情與出價歷史 12. 存檔／讀檔\n"
@@ -219,7 +219,7 @@ static void actListItem() {
     if (!askNumber("  拍賣時長（分鐘，60=1 小時、1440=1 天）：", duration)) return;
     Result r = g_system.listItem(g_currentUser, title, description, startPrice, increment, duration);
     printResult(r);
-    printHint("HashTable::insert O(1) 平均 + BST::insert O(log n) 平均");
+    printHint("HashTable::insert O(1) 平均 + 倒排索引更新 O(L) + AVLTree::insert O(log n)");
 }
 
 // 3. 商品列表（可排序）
@@ -258,7 +258,7 @@ static void actSearch() {
     std::string keyword = ask("  關鍵字（標題包含）：");
     if (g_inputEnded) return;
     printItemList(g_system.searchItems(keyword, false));
-    printHint("DynArray 線性掃描 O(n·m)（取捨：沒有為關鍵字另建索引）");
+    printHint("標題倒排索引：取最短 posting list 求交集再驗證（問題 3，不再是 O(n·m) 全掃描）");
 }
 
 // 5. 商品詳情
@@ -338,7 +338,7 @@ static void actUpcoming() {
     long long count = 0;
     if (!askNumber("  列出最近幾件？（0 = 全部）：", count)) return;
     printItemList(g_system.upcomingItems(static_cast<int>(count)));
-    printHint("BST 中序走訪 O(n)，由結標時間近到遠");
+    printHint("AVL 樹中序走訪（取夠就停）O(log n + k)，由結標時間近到遠");
 }
 
 // 9. 範圍查詢
@@ -348,7 +348,7 @@ static void actRangeQuery() {
     if (!askNumber("  起（第幾分鐘）：", t1)) return;
     if (!askNumber("  迄（第幾分鐘）：", t2)) return;
     printItemList(g_system.itemsEndingBetween(t1, t2));
-    printHint("BST::rangeQuery O(log n + k)（剪枝走訪）");
+    printHint("AVLTree::rangeQuery O(log n + k)（剪枝走訪）");
 }
 
 // 10. 我的頁面
@@ -396,7 +396,7 @@ static void actClock() {
     printResult(r);
     if (r.ok) {
         printClosedItems();
-        printHint("BST::peekMin/popMin O(log n) 取出到期商品，堆頂決定得標者");
+        printHint("AVLTree::peekMin/popMin O(log n) 取出到期商品，堆頂決定得標者");
     }
 }
 
@@ -439,7 +439,7 @@ static void actInspect() {
     std::cout << "  ◆ Hash Table（商品 ID -> 商品）：bucket 數 " << g_system.itemTableBucketCount()
               << "，負載因子 " << g_system.itemTableLoadFactor() << "，最長鏈 "
               << g_system.itemTableMaxChain() << std::endl;
-    std::cout << "  ◆ BST（進行中商品，依結標時間）：節點數 " << g_system.endTimeTreeSize() << "，樹高 "
+    std::cout << "  ◆ AVL 樹（進行中商品，依結標時間）：節點數 " << g_system.endTimeTreeSize() << "，樹高 "
               << g_system.endTimeTreeHeight() << std::endl;
 
     std::string text = ask("  要看哪件商品的出價 Heap？（輸入商品編號，Enter 略過）：");
