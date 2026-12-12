@@ -242,6 +242,9 @@ export class AuctionSystem {
         this._userNames = new DynArray();              // 依註冊順序的使用者名稱
         this._endTimeTree = new BST(itemKeyLess);      // 進行中商品：ItemKey -> 商品 ID
         this._lastClosed = new DynArray();             // 最近一次結標的商品 ID
+        // 【問題 3】標題倒排索引：token（小寫標題的單一字元 unigram、相鄰兩字元 bigram）-> 含有它的商品
+        // 「在 _itemOrder 的位置」（遞增排列的 DynArray）。不存檔，listItem 時加入、reset 時清空、讀檔時隨商品重建
+        this._titleIndex = new HashTable(hashString);
     }
 
     // 清空所有資料，回到初始狀態
@@ -253,6 +256,7 @@ export class AuctionSystem {
         this._userNames.clear();
         this._endTimeTree.clear();
         this._lastClosed.clear();
+        this._titleIndex.clear();
         this._now = 0;
         this._nextItemId = 1;
         this._nextBidId = 1;
@@ -291,7 +295,7 @@ export class AuctionSystem {
     // ---------------- F2、F3、F4 商品 ----------------
 
     // 刊登商品；durationMinutes 為從「現在」起算的拍賣時長（分鐘）。成功時 result.id = 新商品 ID
-    // O(log n) average（HashTable 插入 O(1) + BST 插入 O(log n)）
+    // O(log n + L) average（HashTable 插入 O(1) + BST 插入 O(log n) + 標題倒排索引 O(L)，L = 標題長度）
     listItem(seller, title, description, startPrice, minIncrement, durationMinutes) {
         const sellerUser = this._users.find(seller);
         if (sellerUser === null) {
@@ -321,6 +325,7 @@ export class AuctionSystem {
         item.status = ITEM_OPEN;
 
         this._items.insert(item.itemId, item);                                        // Hash Table：ID -> 商品
+        this._indexTitle(item.title, this._itemOrder.size());                         // 倒排索引：標題 token -> 位置
         this._itemOrder.pushBack(item.itemId);                                        // 刊登順序
         this._endTimeTree.insert(new ItemKey(item.endTime, item.itemId), item.itemId);   // BST：依結標時間
         sellerUser.sellingItems.pushBack(item.itemId);
@@ -332,11 +337,96 @@ export class AuctionSystem {
     findItem(itemId) { return this._items.find(itemId); }
 
     // F4：關鍵字搜尋（標題包含關鍵字，英文不分大小寫；關鍵字空白則全部列出）
-    // 回傳符合的商品 ID（DynArray，依刊登順序）。線性掃描 O(n·m)，報告中作為「取捨」案例討論
+    // 回傳符合的商品 ID（DynArray，依刊登順序）。
+    // 【問題 3 改善】用「標題倒排索引」（字元 bigram / unigram -> 商品位置清單）取各清單交集縮小範圍，
+    // 再對候選商品做原本的子字串比對（結果與舊的線性掃描完全相同）。
+    // 倒排索引搜尋：
+    //   1. 關鍵字（小寫）切成字元；只有 1 個字元就查 unigram，否則查每一組相鄰兩字元的 bigram
+    //   2. 取出各 token 的位置清單（遞增），從最短的清單開始，對其他清單用二分搜尋逐一過濾，得到候選位置
+    //   3. 候選依位置（= 刊登順序）逐一做原本的子字串比對，確保與舊版結果完全相同
+    // 為什麼不會漏：關鍵字若是標題的子字串，它的每個相鄰兩字元必然也在標題中相鄰出現
+    // O(t · log n + c·m)（t = 關鍵字 token 數；c = 最短清單長度；m = 標題長度）；任一 token 不存在則 O(t)
+    // （關鍵字空白 = 全部列出，仍是 O(n)；改善前一律 O(n·m)）
     searchItems(keyword, openOnly) {
-        const found = new DynArray();
         const lowerKeyword = toLowerAscii(keyword);
-        for (let i = 0; i < this._itemOrder.size(); i++) {      // 線性掃描每件商品
+        if (lowerKeyword.length === 0) {
+            return this._searchLinear(lowerKeyword, openOnly);           // 空白 = 全部列出
+        }
+        const chars = new DynArray();
+        if (!AuctionSystem.splitChars(lowerKeyword, chars)) {
+            return this._searchLinear(lowerKeyword, openOnly);           // 不合法的字元：保守起見走舊做法
+        }
+
+        // 收集所有 token 對應的位置清單（相同 token 只查一次）
+        const lists = new DynArray();
+        const seen = new HashTable(hashString);
+        const tokenCount = (chars.size() === 1) ? 1 : chars.size() - 1;
+        for (let i = 0; i < tokenCount; i++) {
+            const token = (chars.size() === 1) ? chars.get(0) : chars.get(i) + chars.get(i + 1);
+            if (seen.contains(token)) {
+                continue;
+            }
+            seen.insert(token, true);
+            const list = this._titleIndex.find(token);
+            if (list === null) {
+                return new DynArray();                                   // 有一個 token 沒有任何商品含有 -> 不可能符合
+            }
+            lists.pushBack(list);
+        }
+
+        // 找最短的清單當候選
+        let shortest = 0;
+        for (let i = 1; i < lists.size(); i++) {
+            if (lists.get(i).size() < lists.get(shortest).size()) {
+                shortest = i;
+            }
+        }
+        let candidates = lists.get(shortest);
+        for (let i = 0; i < lists.size() && candidates.size() > 0; i++) {
+            if (i === shortest) {
+                continue;
+            }
+            const other = lists.get(i);
+            const kept = new DynArray();
+            for (let j = 0; j < candidates.size(); j++) {                // 候選是否也在 other 裡：二分搜尋
+                let low = 0;
+                let high = other.size() - 1;
+                const target = candidates.get(j);
+                while (low <= high) {
+                    const mid = low + ((high - low) >> 1);
+                    if (other.get(mid) === target) {
+                        kept.pushBack(target);
+                        break;
+                    }
+                    if (other.get(mid) < target) {
+                        low = mid + 1;
+                    } else {
+                        high = mid - 1;
+                    }
+                }
+            }
+            candidates = kept;
+        }
+
+        // 驗證：對候選做原本的子字串比對（也處理 openOnly）
+        const found = new DynArray();
+        for (let i = 0; i < candidates.size(); i++) {
+            const item = this._items.find(this._itemOrder.get(candidates.get(i)));
+            if (openOnly && item.status !== ITEM_OPEN) {
+                continue;
+            }
+            if (containsText(toLowerAscii(item.title), lowerKeyword)) {
+                found.pushBack(item.itemId);
+            }
+        }
+        return found;
+    }
+
+    // 舊做法：逐件商品比對標題（O(n·m)）。關鍵字空白（全部列出）與不合法字元的關鍵字走這裡
+    // O(n·m)
+    _searchLinear(lowerKeyword, openOnly) {
+        const found = new DynArray();
+        for (let i = 0; i < this._itemOrder.size(); i++) {              // 線性掃描每件商品
             const item = this._items.find(this._itemOrder.get(i));
             if (openOnly && item.status !== ITEM_OPEN) {
                 continue;
@@ -346,6 +436,61 @@ export class AuctionSystem {
             }
         }
         return found;
+    }
+
+    // 把文字切成「字元」（Unicode code point：UTF-16 的代理對 surrogate pair 算一個字元），結果放進 chars（DynArray）。
+    // 文字含不成對的代理字元（不合法）時回傳 false（呼叫端改用線性掃描，保證結果不變）。
+    // 與 C++ 版 splitChars（以 UTF-8 字元切分）的結果在合法文字上完全一致
+    // O(L)，L 為字串長度
+    static splitChars(text, chars) {
+        let valid = true;
+        let i = 0;
+        while (i < text.length) {
+            const code = text.charCodeAt(i);
+            let length = 1;
+            if (code >= 0xD800 && code <= 0xDBFF) {                      // 高代理：後面要接低代理
+                if (i + 1 < text.length && text.charCodeAt(i + 1) >= 0xDC00 && text.charCodeAt(i + 1) <= 0xDFFF) {
+                    length = 2;
+                } else {
+                    valid = false;
+                }
+            } else if (code >= 0xDC00 && code <= 0xDFFF) {              // 落單的低代理
+                valid = false;
+            }
+            let piece = text.charAt(i);
+            if (length === 2) {
+                piece += text.charAt(i + 1);
+            }
+            chars.pushBack(piece);
+            i += length;
+        }
+        return valid;
+    }
+
+    // 在 token 的清單尾端加入 orderPosition（同一件商品重複出現的 token 只加一次；位置遞增所以清單天生有序）
+    // O(1) average
+    _addPosting(token, orderPosition) {
+        let list = this._titleIndex.find(token);
+        if (list === null) {
+            list = new DynArray();
+            this._titleIndex.insert(token, list);
+        }
+        if (list.empty() || list.back() !== orderPosition) {
+            list.pushBack(orderPosition);
+        }
+    }
+
+    // 建立標題索引：標題轉小寫後切成字元，每個字元加一筆 unigram、相鄰兩字元加一筆 bigram
+    // O(L) average
+    _indexTitle(title, orderPosition) {
+        const chars = new DynArray();
+        AuctionSystem.splitChars(toLowerAscii(title), chars);
+        for (let i = 0; i < chars.size(); i++) {
+            this._addPosting(chars.get(i), orderPosition);
+            if (i + 1 < chars.size()) {
+                this._addPosting(chars.get(i) + chars.get(i + 1), orderPosition);
+            }
+        }
     }
 
     // 所有商品 ID（DynArray，依刊登順序）
@@ -709,6 +854,7 @@ export class AuctionSystem {
                 if (seller === null) return fail(where + ' 賣家「' + item.seller + '」不存在');
                 if (this._items.contains(item.itemId)) return fail(where + ' 商品編號重複');
                 this._items.insert(item.itemId, item);
+                this._indexTitle(item.title, this._itemOrder.size());     // 重建標題倒排索引（存檔裡沒有它）
                 this._itemOrder.pushBack(item.itemId);
                 seller.sellingItems.pushBack(item.itemId);
                 if (item.status === ITEM_OPEN) {

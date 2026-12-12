@@ -92,8 +92,17 @@ public:
     const Item* findItem(int itemId) const;
 
     // F4：關鍵字搜尋（標題包含關鍵字，英文不分大小寫；關鍵字空白則全部列出）
-    // 回傳符合的商品 ID（依刊登順序）。這是線性掃描，O(n·m)，報告中作為「取捨」案例討論
+    // 回傳符合的商品 ID（依刊登順序）。
+    // 【問題 3 改善】用「標題倒排索引」（字元 bigram / unigram -> 商品位置清單）取各清單交集縮小範圍，
+    // 再對候選商品做原本的子字串比對（結果與舊的線性掃描完全相同）。
+    // O(Σ|posting| 取最短清單為主 · log + c·m)：與符合的候選數 c 有關，而不是與全部商品數 n 成正比
+    // （關鍵字空白 = 全部列出，仍是 O(n)；改善前一律 O(n·m)）
     DynArray<int> searchItems(const std::string& keyword, bool openOnly) const;
+
+    // 把文字切成「字元」（UTF-8：一個字元佔 1～4 個 byte，不是切 byte），結果放進 chars。
+    // 文字含不合法的 UTF-8 時回傳 false（呼叫端改用線性掃描，保證結果不變）。倒排索引的斷詞基礎，JS 版同名同行為
+    // O(L)，L 為字串長度
+    static bool splitChars(const std::string& text, DynArray<std::string>& chars);
 
     // 所有商品 ID（依刊登順序）
     // O(1)
@@ -214,8 +223,14 @@ private:
     DynArray<std::string> userNames_;           // 依註冊順序的使用者名稱
     BST<ItemKey, int> endTimeTree_;             // 進行中商品：(結標時間, ID) -> 商品 ID
     DynArray<int> lastClosed_;                  // 最近一次結標的商品 ID
+    // 【問題 3】標題倒排索引：token（小寫標題的單一字元 unigram、相鄰兩字元 bigram）-> 含有它的商品「在 itemOrder_ 的位置」
+    // （遞增排列）。不存檔，listItem 時加入、reset 時清空、讀檔時隨商品重建；商品不會被刪除，所以只增不減
+    HashTable<std::string, DynArray<int> > titleIndex_;
 
     void sortIds(DynArray<int>& ids, SortField field, bool ascending) const;   // 穩定排序 ids（sortedItems、sortedSearch 共用）
+    void indexTitle(const std::string& title, int orderPosition);   // 把標題的 token 加進 titleIndex_
+    void addPosting(const std::string& token, int orderPosition);
+    DynArray<int> searchLinear(const std::string& lowerKeyword, bool openOnly) const;   // 舊的線性掃描（空關鍵字、不合法 UTF-8 用）
     void closeItem(int itemId);
     void closeExpiredItems();
     Result loadInto(const std::string& text);   // 實際解析；呼叫前自己必須是空的

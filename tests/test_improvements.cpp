@@ -370,6 +370,154 @@ static void test_p2_sorted_search_matches_legacy() {
     }
 }
 
+// ======================================================================
+// 問題 3：關鍵字搜尋改用倒排索引
+// ======================================================================
+
+static std::string lowerAscii(const std::string& text) {
+    std::string result = text;
+    for (std::size_t i = 0; i < result.size(); i++) {
+        if (result[i] >= 'A' && result[i] <= 'Z') result[i] = static_cast<char>(result[i] - 'A' + 'a');
+    }
+    return result;
+}
+
+// 舊做法（線性掃描）：逐件商品比對標題，依刊登順序
+static DynArray<int> legacySearch(const AuctionSystem& sys, const std::string& keyword, bool openOnly) {
+    DynArray<int> found;
+    std::string lowerKeyword = lowerAscii(keyword);
+    for (int i = 0; i < sys.allItemIds().size(); i++) {
+        const Item* item = sys.findItem(sys.allItemIds().get(i));
+        if (openOnly && item->status != Item::OPEN) continue;
+        if (lowerKeyword.empty() || lowerAscii(item->title).find(lowerKeyword) != std::string::npos) {
+            found.pushBack(item->itemId);
+        }
+    }
+    return found;
+}
+
+static std::string charsToText(const DynArray<std::string>& chars) {
+    std::string out;
+    for (int i = 0; i < chars.size(); i++) out += (i > 0 ? "," : "") + chars.get(i);
+    return out;
+}
+
+// UTF-8 斷詞：以「字元」切分，不是 byte（這個預期結果和 JS 測試裡的是同一份）
+static void test_p3_split_chars() {
+    DynArray<std::string> chars;
+    ASSERT_TRUE(AuctionSystem::splitChars("abc", chars));
+    ASSERT_EQ(std::string("a,b,c"), charsToText(chars));
+
+    DynArray<std::string> cjk;
+    ASSERT_TRUE(AuctionSystem::splitChars("藍牙耳機", cjk));
+    ASSERT_EQ(4, cjk.size());
+    ASSERT_EQ(std::string("藍,牙,耳,機"), charsToText(cjk));
+
+    DynArray<std::string> mixed;
+    ASSERT_TRUE(AuctionSystem::splitChars("a藍é\xF0\x9F\x98\x80 b", mixed));     // 含 2、3、4 byte 的字元
+    ASSERT_EQ(6, mixed.size());
+    ASSERT_EQ(std::string("a,藍,é,\xF0\x9F\x98\x80, ,b"), charsToText(mixed));
+
+    DynArray<std::string> empty;
+    ASSERT_TRUE(AuctionSystem::splitChars("", empty));
+    ASSERT_EQ(0, empty.size());
+
+    DynArray<std::string> bad1;
+    ASSERT_FALSE(AuctionSystem::splitChars("a\xE8\x97", bad1));          // 不完整的 3 byte 字元
+    DynArray<std::string> bad2;
+    ASSERT_FALSE(AuctionSystem::splitChars("\x97", bad2));               // 落單的後續 byte
+    ASSERT_EQ(1, bad2.size());
+}
+
+static void test_p3_search_basics() {
+    AuctionSystem sys;
+    sys.registerUser("s");
+    sys.listItem("s", "藍牙耳機 Pro", "d", 10, 1, 100);        // 1
+    sys.listItem("s", "有線耳機", "d", 10, 1, 100);            // 2
+    sys.listItem("s", "iPhone 13", "d", 10, 1, 200);          // 3
+    sys.listItem("s", "耳", "d", 10, 1, 100);                 // 4
+    ASSERT_EQ(2, sys.searchItems("耳機", false).size());
+    ASSERT_EQ(1, sys.searchItems("藍牙耳機", false).size());
+    ASSERT_EQ(3, sys.searchItems("耳", false).size());         // 單字：unigram
+    ASSERT_EQ(1, sys.searchItems("IPHONE", false).size());     // 不分大小寫
+    ASSERT_EQ(3, sys.searchItems("iphone", false).get(0));
+    ASSERT_EQ(1, sys.searchItems("e 1", false).size());        // 含空白的關鍵字
+    ASSERT_EQ(0, sys.searchItems("不存在", false).size());
+    ASSERT_EQ(0, sys.searchItems("牙機", false).size());       // 兩個字都存在但不相鄰
+    ASSERT_EQ(4, sys.searchItems("", false).size());
+    sys.advanceTime(150);                                     // 1、2、4 結標
+    ASSERT_EQ(1, sys.searchItems("iphone", true).size());
+    ASSERT_EQ(0, sys.searchItems("耳機", true).size());
+    ASSERT_EQ(2, sys.searchItems("耳機", false).size());       // 結標後 openOnly=false 仍搜得到
+    ASSERT_EQ(1, sys.searchItems("", true).size());
+}
+
+static void test_p3_random_search_matches_legacy() {
+    const char* pieces[] = {"iPhone", "ipad", "藍牙", "耳機", "筆電", "Laptop", "二手", "全新", "書", "課本", "A",
+                            "keyboard", "滑鼠", "MOUSE", "腳踏車", "螢幕", "aaa", "ab", "😀", "é", " ", "-", "(", "電"};
+    const int pieceCount = sizeof(pieces) / sizeof(pieces[0]);
+    for (unsigned long long seed = 1; seed <= 6; seed++) {
+        SimpleRandom rng(seed * 4099);
+        AuctionSystem sys;
+        sys.registerUser("s");
+        std::vector<std::string> titles;
+        for (int i = 0; i < 250; i++) {
+            std::string title;
+            int count = 1 + rng.next(4);
+            for (int j = 0; j < count; j++) title += pieces[rng.next(pieceCount)];
+            titles.push_back(title);
+            ASSERT_TRUE(sys.listItem("s", title, "d", 10, 1, 1 + rng.next(100)).ok);
+        }
+        sys.advanceTime(40);                                  // 一部分商品結標，測 openOnly
+        // 關鍵字：標題的任意子字串（一定有符合）、片段拼接、單一片段、隨機組合（多半沒有符合）
+        std::vector<std::string> keywords;
+        for (int i = 0; i < 120; i++) {
+            const std::string& t = titles[rng.next(static_cast<int>(titles.size()))];
+            DynArray<std::string> chars;
+            AuctionSystem::splitChars(t, chars);
+            int from = rng.next(chars.size());
+            int len = 1 + rng.next(chars.size() - from);
+            std::string kw;
+            for (int c = from; c < from + len; c++) kw += chars.get(c);
+            keywords.push_back(kw);
+            std::string upper = kw;                           // 大小寫變化
+            for (std::size_t c = 0; c < upper.size(); c++) {
+                if (upper[c] >= 'a' && upper[c] <= 'z') upper[c] = static_cast<char>(upper[c] - 'a' + 'A');
+            }
+            keywords.push_back(upper);
+        }
+        for (int i = 0; i < 60; i++) {
+            std::string kw = std::string(pieces[rng.next(pieceCount)]) + pieces[rng.next(pieceCount)];
+            keywords.push_back(kw);
+        }
+        keywords.push_back("");
+        keywords.push_back("\xE8\x97");                       // 不合法 UTF-8：走線性掃描，結果仍要一致
+        int totalMatches = 0;
+        for (int round = 0; round < 3; round++) {
+            AuctionSystem loaded;                              // round 1：存檔讀檔重建；round 2：reset 後重新載入
+            const AuctionSystem* target = &sys;
+            if (round >= 1) {
+                ASSERT_TRUE(loaded.loadFromString(sys.saveToString()).ok);
+                if (round == 2) {
+                    ASSERT_TRUE(loaded.loadSampleData().ok);
+                    ASSERT_TRUE(loaded.loadFromString(sys.saveToString()).ok);
+                }
+                target = &loaded;
+            }
+            for (std::size_t k = 0; k < keywords.size(); k++) {
+                for (int open = 0; open < 2; open++) {
+                    DynArray<int> expected = legacySearch(*target, keywords[k], open == 1);
+                    DynArray<int> got = target->searchItems(keywords[k], open == 1);
+                    ASSERT_EQ(expected.size(), got.size());
+                    for (int i = 0; i < got.size() && i < expected.size(); i++) ASSERT_EQ(expected.get(i), got.get(i));
+                    totalMatches += got.size();
+                }
+            }
+        }
+        ASSERT_TRUE(totalMatches > 500);                      // 確認測試真的有東西可比
+    }
+}
+
 void run_improvement_tests() {
     RUN_TEST(test_p4_random_bid_cancel_matches_legacy);
     RUN_TEST(test_p4_cancel_stack_order);
@@ -377,4 +525,7 @@ void run_improvement_tests() {
     RUN_TEST(test_p2_bst_inorder_while);
     RUN_TEST(test_p2_upcoming_matches_legacy);
     RUN_TEST(test_p2_sorted_search_matches_legacy);
+    RUN_TEST(test_p3_split_chars);
+    RUN_TEST(test_p3_search_basics);
+    RUN_TEST(test_p3_random_search_matches_legacy);
 }

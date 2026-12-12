@@ -224,6 +224,68 @@ static void benchP2ExampleB() {
 }
 
 // ======================================================================
+// 問題 3：關鍵字搜尋線性掃描 → 倒排索引
+// ======================================================================
+
+// 改善前的 searchItems（原封不動複製）：逐件商品比對標題，O(n·m)
+static std::string benchLowerAscii(const std::string& text) {
+    std::string result = text;
+    for (std::size_t i = 0; i < result.size(); i++) {
+        if (result[i] >= 'A' && result[i] <= 'Z') result[i] = static_cast<char>(result[i] - 'A' + 'a');
+    }
+    return result;
+}
+
+static DynArray<int> legacySearchItems(const AuctionSystem& sys, const std::string& keyword, bool openOnly) {
+    DynArray<int> found;
+    std::string lowerKeyword = benchLowerAscii(keyword);
+    for (int i = 0; i < sys.allItemIds().size(); i++) {
+        const Item* item = sys.findItem(sys.allItemIds().get(i));
+        if (openOnly && item->status != Item::OPEN) {
+            continue;
+        }
+        if (lowerKeyword.empty() || benchLowerAscii(item->title).find(lowerKeyword) != std::string::npos) {
+            found.pushBack(item->itemId);
+        }
+    }
+    return found;
+}
+
+static void benchP3() {
+    BeforeAfterTable& table = newImproveTable(
+        "問題 3：關鍵字搜尋（n 件商品，符合 k 件；每個數字 = 連續查詢 5 次的總時間）",
+        "線性掃描", "倒排索引",
+        "改善前每次搜尋都掃過全部標題 O(n·m)；改善後只處理最短 posting list 裡的候選，成本與符合筆數有關，不再與 n 成正比。"
+        "結果與舊版逐筆相同（測試隨機比對）。");
+    const int sizes[] = {10000, 100000};
+    for (int s = 0; s < 2; s++) {
+        int n = sizes[s];
+        AuctionSystem sys;
+        sys.registerUser("seller");
+        for (int i = 0; i < n; i++) {
+            std::string title = "二手商品 " + std::to_string(i);
+            if (i % (n / 10) == 0) title += " rarekeyword";        // 剛好 10 件
+            if (i % 100 == 0) title += " 中等關鍵";                // 1%
+            if (i % 10 == 0) title += " 常見詞";                   // 10%
+            sys.listItem("seller", title, "d", 100, 1, 1000);
+        }
+        const char* keywords[] = {"rarekeyword", "中等關鍵", "常見詞", "完全沒有的詞"};
+        int reps = repsFor(n);
+        for (int k = 0; k < 4; k++) {
+            std::string keyword = keywords[k];
+            int matched = sys.searchItems(keyword, false).size();
+            double before = bestOfMs(reps, [&] {
+                for (int q = 0; q < 5; q++) g_sink += legacySearchItems(sys, keyword, false).size();
+            });
+            double after = bestOfMs(reps, [&] {
+                for (int q = 0; q < 5; q++) g_sink += sys.searchItems(keyword, false).size();
+            });
+            table.rows.push_back({"n = " + withCommas(n) + "，k = " + withCommas(matched), before, after, ""});
+        }
+    }
+}
+
+// ======================================================================
 // 進入點：依問題順序執行各項量測
 // ======================================================================
 
@@ -234,4 +296,6 @@ static void benchProblems() {
     std::cout << "  問題 2（提早停止、先過濾再排序）..." << std::endl;
     benchP2ExampleA();
     benchP2ExampleB();
+    std::cout << "  問題 3（倒排索引）..." << std::endl;
+    benchP3();
 }

@@ -155,6 +155,7 @@ void AuctionSystem::reset() {
     userNames_.clear();
     endTimeTree_.clear();
     lastClosed_.clear();
+    titleIndex_.clear();
     now_ = 0;
     nextItemId_ = 1;
     nextBidId_ = 1;
@@ -196,7 +197,7 @@ const User* AuctionSystem::findUser(const std::string& username) const {
 // F2、F3、F4 商品
 // ======================================================================
 
-// O(log n) average
+// O(log n + L) average（L = 標題長度，建立倒排索引的 token）
 Result AuctionSystem::listItem(const std::string& seller, const std::string& title,
                                const std::string& description, long long startPrice,
                                long long minIncrement, long long durationMinutes) {
@@ -228,6 +229,7 @@ Result AuctionSystem::listItem(const std::string& seller, const std::string& tit
     item.status = Item::OPEN;
 
     items_.insert(item.itemId, item);                                 // Hash Table：ID -> 商品
+    indexTitle(item.title, itemOrder_.size());                        // 倒排索引：標題 token -> 位置
     itemOrder_.pushBack(item.itemId);                                 // 刊登順序
     endTimeTree_.insert(ItemKey(item.endTime, item.itemId), item.itemId);  // BST：依結標時間
     sellerUser->sellingItems.pushBack(item.itemId);
@@ -239,10 +241,73 @@ const Item* AuctionSystem::findItem(int itemId) const {
     return items_.find(itemId);
 }
 
+// 把文字切成字元（UTF-8）。長度由首個 byte 決定：0xxxxxxx = 1、110xxxxx = 2、1110xxxx = 3、11110xxx = 4，
+// 後面必須接 10xxxxxx。不合法的 byte 單獨算一個字元，並回傳 false
+// O(L)
+bool AuctionSystem::splitChars(const std::string& text, DynArray<std::string>& chars) {
+    bool valid = true;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t length = 1;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            length = 2;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            length = 3;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            length = 4;
+        } else if (lead >= 0x80) {
+            valid = false;                         // 單獨的後續 byte 或不合法的首 byte
+        }
+        if (length > 1) {
+            bool complete = (i + length <= text.size());
+            for (std::size_t j = 1; complete && j < length; j++) {
+                unsigned char next = static_cast<unsigned char>(text[i + j]);
+                if (next < 0x80 || next > 0xBF) {
+                    complete = false;
+                }
+            }
+            if (!complete) {
+                length = 1;                        // 不完整：首 byte 單獨算一個字元
+                valid = false;
+            }
+        }
+        chars.pushBack(text.substr(i, length));
+        i += length;
+    }
+    return valid;
+}
+
+// 在 token 的清單尾端加入 orderPosition（同一件商品重複出現的 token 只加一次；位置遞增所以清單天生有序）
+// O(1) average
+void AuctionSystem::addPosting(const std::string& token, int orderPosition) {
+    DynArray<int>* list = titleIndex_.find(token);
+    if (list == nullptr) {
+        titleIndex_.insert(token, DynArray<int>());
+        list = titleIndex_.find(token);
+    }
+    if (list->empty() || list->back() != orderPosition) {
+        list->pushBack(orderPosition);
+    }
+}
+
+// 建立標題索引：標題轉小寫後切成字元，每個字元加一筆 unigram、相鄰兩字元加一筆 bigram
+// O(L) average
+void AuctionSystem::indexTitle(const std::string& title, int orderPosition) {
+    DynArray<std::string> chars;
+    splitChars(toLowerAscii(title), chars);
+    for (int i = 0; i < chars.size(); i++) {
+        addPosting(chars.get(i), orderPosition);
+        if (i + 1 < chars.size()) {
+            addPosting(chars.get(i) + chars.get(i + 1), orderPosition);
+        }
+    }
+}
+
+// 舊做法：逐件商品比對標題（O(n·m)）。關鍵字空白（全部列出）與不合法 UTF-8 的關鍵字走這裡
 // O(n·m)
-DynArray<int> AuctionSystem::searchItems(const std::string& keyword, bool openOnly) const {
+DynArray<int> AuctionSystem::searchLinear(const std::string& lowerKeyword, bool openOnly) const {
     DynArray<int> found;
-    std::string lowerKeyword = toLowerAscii(keyword);
     for (int i = 0; i < itemOrder_.size(); i++) {                     // 線性掃描每件商品
         const Item* item = items_.find(itemOrder_.get(i));
         if (openOnly && item->status != Item::OPEN) {
@@ -250,6 +315,87 @@ DynArray<int> AuctionSystem::searchItems(const std::string& keyword, bool openOn
         }
         if (lowerKeyword.empty() ||
             toLowerAscii(item->title).find(lowerKeyword) != std::string::npos) {
+            found.pushBack(item->itemId);
+        }
+    }
+    return found;
+}
+
+// 倒排索引搜尋：
+//   1. 關鍵字（小寫）切成字元；只有 1 個字元就查 unigram，否則查每一組相鄰兩字元的 bigram
+//   2. 取出各 token 的位置清單（遞增），從最短的清單開始，對其他清單用二分搜尋逐一過濾，得到候選位置
+//   3. 候選依位置（= 刊登順序）逐一做原本的子字串比對，確保與舊版結果完全相同
+// 為什麼不會漏：關鍵字若是標題的子字串，它的每個相鄰兩字元必然也在標題中相鄰出現
+// O(t · log n + c·m)（t = 關鍵字 token 數；c = 最短清單長度；m = 標題長度）；任一 token 不存在則 O(t)
+DynArray<int> AuctionSystem::searchItems(const std::string& keyword, bool openOnly) const {
+    std::string lowerKeyword = toLowerAscii(keyword);
+    if (lowerKeyword.empty()) {
+        return searchLinear(lowerKeyword, openOnly);                  // 空白 = 全部列出
+    }
+    DynArray<std::string> chars;
+    if (!splitChars(lowerKeyword, chars)) {
+        return searchLinear(lowerKeyword, openOnly);                  // 不合法的 UTF-8：保守起見走舊做法
+    }
+
+    // 收集所有 token 對應的位置清單（相同 token 只查一次）
+    DynArray<const DynArray<int>*> lists;
+    HashTable<std::string, bool> seen;
+    int tokenCount = (chars.size() == 1) ? 1 : chars.size() - 1;
+    for (int i = 0; i < tokenCount; i++) {
+        std::string token = (chars.size() == 1) ? chars.get(0) : chars.get(i) + chars.get(i + 1);
+        if (seen.contains(token)) {
+            continue;
+        }
+        seen.insert(token, true);
+        const DynArray<int>* list = titleIndex_.find(token);
+        if (list == nullptr) {
+            return DynArray<int>();                                   // 有一個 token 沒有任何商品含有 -> 不可能符合
+        }
+        lists.pushBack(list);
+    }
+
+    // 找最短的清單當候選
+    int shortest = 0;
+    for (int i = 1; i < lists.size(); i++) {
+        if (lists.get(i)->size() < lists.get(shortest)->size()) {
+            shortest = i;
+        }
+    }
+    DynArray<int> candidates = *lists.get(shortest);
+    for (int i = 0; i < lists.size() && !candidates.empty(); i++) {
+        if (i == shortest) {
+            continue;
+        }
+        const DynArray<int>& other = *lists.get(i);
+        DynArray<int> kept;
+        for (int j = 0; j < candidates.size(); j++) {                 // 候選是否也在 other 裡：二分搜尋
+            int low = 0;
+            int high = other.size() - 1;
+            int target = candidates.get(j);
+            while (low <= high) {
+                int mid = low + (high - low) / 2;
+                if (other.get(mid) == target) {
+                    kept.pushBack(target);
+                    break;
+                }
+                if (other.get(mid) < target) {
+                    low = mid + 1;
+                } else {
+                    high = mid - 1;
+                }
+            }
+        }
+        candidates = kept;
+    }
+
+    // 驗證：對候選做原本的子字串比對（也處理 openOnly）
+    DynArray<int> found;
+    for (int i = 0; i < candidates.size(); i++) {
+        const Item* item = items_.find(itemOrder_.get(candidates.get(i)));
+        if (openOnly && item->status != Item::OPEN) {
+            continue;
+        }
+        if (toLowerAscii(item->title).find(lowerKeyword) != std::string::npos) {
             found.pushBack(item->itemId);
         }
     }
@@ -598,6 +744,7 @@ Result AuctionSystem::loadInto(const std::string& text) {
             if (seller == nullptr) return Result::fail(where + " 賣家「" + item.seller + "」不存在");
             if (items_.contains(item.itemId)) return Result::fail(where + " 商品編號重複");
             items_.insert(item.itemId, item);
+            indexTitle(item.title, itemOrder_.size());              // 重建標題倒排索引（存檔裡沒有它）
             itemOrder_.pushBack(item.itemId);
             seller->sellingItems.pushBack(item.itemId);
             if (item.status == Item::OPEN) {

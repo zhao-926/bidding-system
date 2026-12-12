@@ -6,6 +6,8 @@
 
 import { AuctionSystem, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE } from '../../web/js/core/AuctionSystem.js';
 import { BST } from '../../web/js/core/BST.js';
+import { DynArray } from '../../web/js/core/DynArray.js';
+import { ITEM_OPEN } from '../../web/js/core/Models.js';
 
 // ---------------------------------------------------------------- 極簡測試框架
 
@@ -317,6 +319,123 @@ test('sortedSearch 與「排序全部再過濾」逐筆相同（含穩定性、o
             }
         }
         check(total > 0, '測試真的有東西可比');
+    }
+});
+
+// ======================================================================
+// 問題 3：關鍵字搜尋改用倒排索引
+// ======================================================================
+
+console.log('== 問題 3：標題倒排索引 ==');
+
+function lowerAscii(text) {
+    let result = '';
+    for (const ch of text) result += (ch >= 'A' && ch <= 'Z') ? ch.toLowerCase() : ch;
+    return result;
+}
+
+// 舊做法（線性掃描）：逐件商品比對標題，依刊登順序
+function legacySearch(sys, keyword, openOnly) {
+    const found = [];
+    const lowerKeyword = lowerAscii(keyword);
+    for (let i = 0; i < sys.allItemIds().size(); i++) {
+        const item = sys.findItem(sys.allItemIds().get(i));
+        if (openOnly && item.status !== ITEM_OPEN) continue;
+        if (lowerKeyword.length === 0 || lowerAscii(item.title).includes(lowerKeyword)) found.push(item.itemId);
+    }
+    return found;
+}
+
+function charsText(text) {
+    const chars = new DynArray();
+    const valid = AuctionSystem.splitChars(text, chars);
+    return { valid, text: toJsArray(chars).join(','), count: chars.size() };
+}
+
+test('斷詞以「字元」切分（預期結果與 C++ 測試是同一份）', () => {
+    eq('a,b,c', charsText('abc').text, 'abc');
+    const cjk = charsText('藍牙耳機');
+    eq(4, cjk.count, '中文 4 個字元');
+    eq('藍,牙,耳,機', cjk.text, '中文');
+    const mixed = charsText('a藍é\u{1F600} b');                  // 含 2、3、4 byte（UTF-8）的字元
+    check(mixed.valid, '合法');
+    eq(6, mixed.count, '混合 6 個字元');
+    eq('a,藍,é,\u{1F600}, ,b', mixed.text, '混合');
+    eq(0, charsText('').count, '空字串');
+    check(charsText('').valid, '空字串合法');
+    check(!charsText('a\ud800').valid, '落單的高代理不合法');
+    check(!charsText('\udc00').valid, '落單的低代理不合法');
+});
+
+test('搜尋基本行為：單字、雙字、不相鄰、大小寫、空白、openOnly', () => {
+    const sys = new AuctionSystem();
+    sys.registerUser('s');
+    sys.listItem('s', '藍牙耳機 Pro', 'd', 10, 1, 100);
+    sys.listItem('s', '有線耳機', 'd', 10, 1, 100);
+    sys.listItem('s', 'iPhone 13', 'd', 10, 1, 200);
+    sys.listItem('s', '耳', 'd', 10, 1, 100);
+    eq(2, sys.searchItems('耳機', false).size(), '耳機');
+    eq(1, sys.searchItems('藍牙耳機', false).size(), '藍牙耳機');
+    eq(3, sys.searchItems('耳', false).size(), '單字');
+    eq(1, sys.searchItems('IPHONE', false).size(), '不分大小寫');
+    eq(3, sys.searchItems('iphone', false).get(0), 'id');
+    eq(1, sys.searchItems('e 1', false).size(), '含空白');
+    eq(0, sys.searchItems('不存在', false).size(), '不存在');
+    eq(0, sys.searchItems('牙機', false).size(), '不相鄰');
+    eq(4, sys.searchItems('', false).size(), '空關鍵字');
+    sys.advanceTime(150);
+    eq(1, sys.searchItems('iphone', true).size(), 'openOnly');
+    eq(0, sys.searchItems('耳機', true).size(), 'openOnly 耳機');
+    eq(2, sys.searchItems('耳機', false).size(), '結標後仍搜得到');
+    eq(1, sys.searchItems('', true).size(), '空關鍵字 openOnly');
+});
+
+test('隨機標題與關鍵字：倒排索引搜尋與舊的線性掃描逐筆相同（含 openOnly、讀檔重建）', () => {
+    const pieces = ['iPhone', 'ipad', '藍牙', '耳機', '筆電', 'Laptop', '二手', '全新', '書', '課本', 'A',
+        'keyboard', '滑鼠', 'MOUSE', '腳踏車', '螢幕', 'aaa', 'ab', '\u{1F600}', 'é', ' ', '-', '(', '電'];
+    for (let seed = 1; seed <= 6; seed++) {
+        const rng = new SimpleRandom(seed * 4099);
+        const sys = new AuctionSystem();
+        sys.registerUser('s');
+        const titles = [];
+        for (let i = 0; i < 250; i++) {
+            let title = '';
+            const count = 1 + rng.next(4);
+            for (let j = 0; j < count; j++) title += pieces[rng.next(pieces.length)];
+            titles.push(title);
+            check(sys.listItem('s', title, 'd', 10, 1, 1 + rng.next(100)).ok, '刊登');
+        }
+        sys.advanceTime(40);
+        const keywords = [];
+        for (let i = 0; i < 120; i++) {
+            const t = titles[rng.next(titles.length)];
+            const chars = [...t];                              // 以 code point 切分
+            const from = rng.next(chars.length);
+            const len = 1 + rng.next(chars.length - from);
+            const kw = chars.slice(from, from + len).join('');
+            keywords.push(kw);
+            keywords.push(kw.replace(/[a-z]/g, (c) => c.toUpperCase()));
+        }
+        for (let i = 0; i < 60; i++) keywords.push(pieces[rng.next(pieces.length)] + pieces[rng.next(pieces.length)]);
+        keywords.push('');
+        keywords.push('\ud800');                               // 不合法：走線性掃描，結果仍要一致
+        let totalMatches = 0;
+        const loaded = new AuctionSystem();
+        check(loaded.loadFromString(sys.saveToString()).ok, '讀檔');
+        for (const target of [sys, loaded]) {
+            for (const kw of keywords) {
+                for (const open of [false, true]) {
+                    const expected = legacySearch(target, kw, open);
+                    const got = toJsArray(target.searchItems(kw, open));
+                    eq(expected.length, got.length, '筆數 ' + JSON.stringify(kw));
+                    for (let i = 0; i < got.length && i < expected.length; i++) {
+                        check(expected[i] === got[i], '第 ' + i + ' 筆 ' + JSON.stringify(kw));
+                    }
+                    totalMatches += got.length;
+                }
+            }
+        }
+        check(totalMatches > 500, '測試真的有東西可比');
     }
 });
 
