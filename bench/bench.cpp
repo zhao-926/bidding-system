@@ -24,11 +24,14 @@
 #include <unordered_map>
 #include <vector>
 
+#include "AVLTree.h"
 #include "BST.h"
 #include "DynArray.h"
 #include "HashTable.h"
 #include "MaxHeap.h"
 #include "MergeSort.h"
+#include "AuctionSystem.h"
+#include "legacy/LegacyMaxHeap.h"
 
 // ---------------------------------------------------------------- 量測工具
 
@@ -170,6 +173,59 @@ static std::vector<int> makeRandomKeys(int n, unsigned seed) {
     return keys;
 }
 
+// ---------------------------------------------------------------- 「發現問題」改善前後對照
+
+// 改善前（legacy 版：把舊做法完整保留在 bench/ 裡）vs 改善後（目前 core/ 的做法）
+struct BeforeAfterRow {
+    std::string label;   // 規模說明，例如「k = 10,000 件商品」
+    double before;       // 改善前（ms）
+    double after;        // 改善後（ms）
+    std::string extra;   // 額外欄位（例如樹高），可為空
+};
+
+struct BeforeAfterTable {
+    std::string title;
+    std::string beforeName;
+    std::string afterName;
+    std::string extraName;   // 空字串代表沒有額外欄位
+    std::string note;        // 表格下方的說明
+    std::vector<BeforeAfterRow> rows;
+};
+
+static std::vector<BeforeAfterTable> g_improveTables;
+
+static BeforeAfterTable& newImproveTable(const std::string& title, const std::string& beforeName,
+                                         const std::string& afterName, const std::string& note,
+                                         const std::string& extraName = "") {
+    BeforeAfterTable table;
+    table.title = title;
+    table.beforeName = beforeName;
+    table.afterName = afterName;
+    table.extraName = extraName;
+    table.note = note;
+    g_improveTables.push_back(table);
+    return g_improveTables.back();
+}
+
+static std::string improveTableToMarkdown(const BeforeAfterTable& t) {
+    std::string md = "### " + t.title + "\n\n";
+    md += "| 規模 | " + t.beforeName + "（ms） | " + t.afterName + "（ms） | 加速倍率（前 / 後） |";
+    md += t.extraName.empty() ? "\n|---|---:|---:|---:|\n" : " " + t.extraName + " |\n|---|---:|---:|---:|---|\n";
+    for (std::size_t i = 0; i < t.rows.size(); i++) {
+        const BeforeAfterRow& r = t.rows[i];
+        double speedup = (r.after > 0) ? r.before / r.after : 0;
+        md += "| " + r.label + " | " + fmt(r.before, "%.3f") + " | " + fmt(r.after, "%.3f") + " | " +
+              fmt(speedup, "%.1f") + "x |";
+        if (!t.extraName.empty()) md += " " + r.extra + " |";
+        md += "\n";
+    }
+    md += "\n";
+    if (!t.note.empty()) md += t.note + "\n\n";
+    return md;
+}
+
+#include "bench_problems.h"
+
 // ---------------------------------------------------------------- 各項對照
 
 static void benchHashTable(const int* sizes, int sizeCount) {
@@ -215,6 +271,18 @@ static void benchHashTable(const int* sizes, int sizeCount) {
 static void benchHeap(const int* sizes, int sizeCount) {
     Table& pushTable = newTable("MaxHeap vs priority_queue：push", "MaxHeap", "priority_queue");
     Table& popTable = newTable("MaxHeap vs priority_queue：pop（全部取出）", "MaxHeap", "priority_queue");
+    // 問題 5：三方對照（雜湊位置表 = 改善前、陣列位置表 = 改善後、std::priority_queue 當基準）
+    BeforeAfterTable& p5Push = newImproveTable(
+        "問題 5：Heap push（n 筆），雜湊位置表（改善前）vs 陣列位置表（改善後）vs std::priority_queue",
+        "雜湊位置表", "陣列位置表",
+        "位置表從 `HashTable<int,int>` 改成直接定址的陣列：每次 sift 交換從「雜湊＋走鏈」×2 變成兩次陣列存取。"
+        "std::priority_queue 沒有「任意刪除」功能，只當速度基準。", "priority_queue（ms）／陣列版 ÷ STL");
+    BeforeAfterTable& p5Pop = newImproveTable(
+        "問題 5：Heap pop（n 筆全部取出），雜湊位置表（改善前）vs 陣列位置表（改善後）vs std::priority_queue",
+        "雜湊位置表", "陣列位置表", "", "priority_queue（ms）／陣列版 ÷ STL");
+    BeforeAfterTable& p5Remove = newImproveTable(
+        "問題 5：Heap removeById（n 筆全部依 id 隨機順序刪除；撤標用），雜湊位置表（改善前）vs 陣列位置表（改善後）",
+        "雜湊位置表", "陣列位置表", "std::priority_queue 沒有這個功能，所以沒有 STL 欄位。");
     for (int s = 0; s < sizeCount; s++) {
         int n = sizes[s];
         int reps = repsFor(n);
@@ -237,6 +305,14 @@ static void benchHeap(const int* sizes, int sizeCount) {
             g_sink += static_cast<long long>(heap.size());
         });
         pushTable.rows.push_back({n, minePush, stlPush});
+        double hashPush = bestOfMs(reps, [&] {
+            HashMaxHeap<BenchBid> heap;
+            for (int i = 0; i < n; i++) heap.push(bids[i]);
+            g_sink += heap.size();
+        });
+        p5Push.rows.push_back({"n = " + withCommas(n), hashPush, minePush,
+                               fmt(stlPush, "%.3f") + " ／ " + fmt(minePush / stlPush, "%.2f") + "x（改善前 " +
+                                   fmt(hashPush / stlPush, "%.2f") + "x）"});
 
         // pop：每次重新建好堆積（建堆時間不計入），只量測 n 次 pop
         double minePop = 1e18;
@@ -267,6 +343,53 @@ static void benchHeap(const int* sizes, int sizeCount) {
             if (t < stlPop) stlPop = t;
         }
         popTable.rows.push_back({n, minePop, stlPop});
+
+        double hashPop = 1e18;
+        for (int r = 0; r < reps; r++) {
+            HashMaxHeap<BenchBid> heap;
+            for (int i = 0; i < n; i++) heap.push(bids[i]);
+            double t = bestOfMs(1, [&] {
+                long long sum = 0;
+                while (!heap.empty()) {
+                    sum += heap.top()->amount;
+                    heap.pop();
+                }
+                g_sink += sum;
+            });
+            if (t < hashPop) hashPop = t;
+        }
+        p5Pop.rows.push_back({"n = " + withCommas(n), hashPop, minePop,
+                              fmt(stlPop, "%.3f") + " ／ " + fmt(minePop / stlPop, "%.2f") + "x（改善前 " +
+                                  fmt(hashPop / stlPop, "%.2f") + "x）"});
+
+        // removeById：id 依隨機順序逐一刪除（撤標的情境）；每次重新建堆，只量測刪除
+        std::vector<int> removeOrder(n);
+        for (int i = 0; i < n; i++) removeOrder[i] = i;
+        std::mt19937 shuffleRng(11);
+        for (int i = n - 1; i > 0; i--) std::swap(removeOrder[i], removeOrder[shuffleRng() % (i + 1)]);
+        double hashRemove = 1e18;
+        double arrayRemove = 1e18;
+        for (int r = 0; r < reps; r++) {
+            HashMaxHeap<BenchBid> hashHeap;
+            MaxHeap<BenchBid> arrayHeap;
+            for (int i = 0; i < n; i++) {
+                hashHeap.push(bids[i]);
+                arrayHeap.push(bids[i]);
+            }
+            double t = bestOfMs(1, [&] {
+                long long removed = 0;
+                for (int i = 0; i < n; i++) removed += hashHeap.removeById(removeOrder[i]) ? 1 : 0;
+                g_sink += removed;
+            });
+            if (t < hashRemove) hashRemove = t;
+            t = bestOfMs(1, [&] {
+                long long removed = 0;
+                for (int i = 0; i < n; i++) removed += arrayHeap.removeById(removeOrder[i]) ? 1 : 0;
+                g_sink += removed;
+            });
+            if (t < arrayRemove) arrayRemove = t;
+        }
+        p5Remove.rows.push_back({"n = " + withCommas(n), hashRemove, arrayRemove, ""});
     }
 }
 
@@ -275,6 +398,8 @@ struct HeightRow {
     int n;
     int randomHeight;
     int sequentialHeight;
+    int avlRandomHeight;
+    int avlSequentialHeight;
 };
 static std::vector<HeightRow> g_heightRows;
 
@@ -282,6 +407,25 @@ static void benchBST(const int* sizes, int sizeCount) {
     Table& insertTable = newTable("BST vs map：insert（隨機順序）", "BST", "map");
     Table& findTable = newTable("BST vs map：find（隨機順序，全部命中）", "BST", "map");
     Table& sequentialTable = newTable("BST vs map：insert（依序 0,1,2,... 的退化情況）", "BST", "map");
+    // 問題 1：同樣的輸入，舊 BST（改善前）vs AVL 樹（改善後）
+    BeforeAfterTable& p1Sequential = newImproveTable(
+        "問題 1：依序插入 n 筆（結標時間依刊登順序遞增的情境），BST（改善前）vs AVL 樹（改善後）",
+        "BST", "AVL 樹",
+        "依序插入是「連續刊登相同時長商品」的真實情境：BST 退化成鏈（樹高 = n），AVL 每次插入後旋轉，樹高保持約 log₂ n。",
+        "樹高（BST → AVL）");
+    BeforeAfterTable& p1Random = newImproveTable(
+        "問題 1：隨機順序插入 n 筆，BST（改善前）vs AVL 樹（改善後）",
+        "BST", "AVL 樹",
+        "隨機順序下 BST 本來就不差；AVL 要多做旋轉與高度更新，所以略慢一些，但換來「任何插入順序都保證 O(log n)」。",
+        "樹高（BST → AVL）");
+    BeforeAfterTable& p1Find = newImproveTable(
+        "問題 1：隨機順序插入後，全部 find 一次，BST（改善前）vs AVL 樹（改善後）",
+        "BST", "AVL 樹",
+        "隨機順序下兩者查詢時間接近（AVL 樹高較矮，但隨機建出的 BST 也不深）；AVL 的價值在於插入順序不好時依然保證 O(log n)。");
+    BeforeAfterTable& p1Close = newImproveTable(
+        "問題 1：依序插入 n 筆後，用 popMin 全部取出（模擬結標），BST（改善前）vs AVL 樹（改善後）",
+        "BST（含建樹）", "AVL 樹（含建樹）",
+        "popMin 是結標時反覆呼叫的操作；兩欄都包含建樹時間，改善前連建樹都已經是 O(n²)。");
     for (int s = 0; s < sizeCount; s++) {
         int n = sizes[s];
         int reps = repsFor(n);
@@ -333,10 +477,61 @@ static void benchBST(const int* sizes, int sizeCount) {
         });
         sequentialTable.rows.push_back({n, mineSeq, stlSeq});
 
+        // ---- 問題 1：AVL 樹（改善後）----
+        int avlSequentialHeight = 0;
+        double avlSeq = bestOfMs(reps, [&] {
+            AVLTree<int, int> tree;
+            for (int i = 0; i < n; i++) tree.insert(i, i);
+            avlSequentialHeight = tree.height();
+            g_sink += tree.size();
+        });
+        int avlRandomHeight = 0;
+        double avlInsert = bestOfMs(reps, [&] {
+            AVLTree<int, int> tree;
+            for (int i = 0; i < n; i++) tree.insert(keys[i], i);
+            avlRandomHeight = tree.height();
+            g_sink += tree.size();
+        });
+        AVLTree<int, int> avlTree;
+        for (int i = 0; i < n; i++) avlTree.insert(keys[i], i);
+        double avlFind = bestOfMs(reps, [&] {
+            long long hits = 0;
+            for (int i = 0; i < n; i++) if (avlTree.find(keys[i]) != nullptr) hits++;
+            g_sink += hits;
+        });
+        int closeReps = (n >= 100000) ? 1 : reps;
+        double bstClose = bestOfMs(closeReps, [&] {
+            BST<int, int> tree;
+            for (int i = 0; i < n; i++) tree.insert(i, i);
+            int k = 0;
+            int v = 0;
+            long long sum = 0;
+            while (tree.popMin(k, v)) sum += k;
+            g_sink += sum;
+        });
+        double avlClose = bestOfMs(reps, [&] {
+            AVLTree<int, int> tree;
+            for (int i = 0; i < n; i++) tree.insert(i, i);
+            int k = 0;
+            int v = 0;
+            long long sum = 0;
+            while (tree.popMin(k, v)) sum += k;
+            g_sink += sum;
+        });
+        std::string label = "n = " + withCommas(n);
+        p1Sequential.rows.push_back({label, mineSeq, avlSeq,
+                                     withCommas(sequentialHeight) + " → " + withCommas(avlSequentialHeight)});
+        p1Random.rows.push_back({label, mineInsert, avlInsert,
+                                 std::to_string(mine.height()) + " → " + std::to_string(avlRandomHeight)});
+        p1Find.rows.push_back({label, mineFind, avlFind, ""});
+        p1Close.rows.push_back({label, bstClose, avlClose, ""});
+
         HeightRow heightRow;
         heightRow.n = n;
         heightRow.randomHeight = mine.height();
         heightRow.sequentialHeight = sequentialHeight;
+        heightRow.avlRandomHeight = avlRandomHeight;
+        heightRow.avlSequentialHeight = avlSequentialHeight;
         g_heightRows.push_back(heightRow);
     }
 }
@@ -388,15 +583,28 @@ static std::string buildReport() {
         md += tableToMarkdown(g_tables[i]);
     }
 
-    md += "### BST 樹高：隨機插入 vs 依序插入\n\n";
-    md += "| n | 理想樹高 ⌈log₂(n+1)⌉ | 隨機插入的樹高 | 依序插入的樹高 |\n|---:|---:|---:|---:|\n";
+    md += "### 樹高：BST vs AVL 樹（隨機插入、依序插入）\n\n";
+    md += "| n | 理想樹高 ⌈log₂(n+1)⌉ | BST 隨機插入 | BST 依序插入 | AVL 隨機插入 | AVL 依序插入 |\n|---:|---:|---:|---:|---:|---:|\n";
     for (std::size_t i = 0; i < g_heightRows.size(); i++) {
         const HeightRow& h = g_heightRows[i];
         int ideal = static_cast<int>(std::ceil(std::log2(static_cast<double>(h.n) + 1)));
         md += "| " + withCommas(h.n) + " | " + std::to_string(ideal) + " | " + std::to_string(h.randomHeight) +
-              " | " + std::to_string(h.sequentialHeight) + " |\n";
+              " | " + std::to_string(h.sequentialHeight) + " | " + std::to_string(h.avlRandomHeight) + " | " +
+              std::to_string(h.avlSequentialHeight) + " |\n";
     }
     md += "\n";
+
+    md += "## 發現問題：改善前後對照\n\n";
+    md += "> 「改善前」是把舊做法原封不動保留在 `bench/bench_problems.h`（legacy）量測，「改善後」是目前 `core/` 的實作；";
+    md += "兩者在同一份資料、同一次執行中量測。每個數字取重複量測的最小值。詳見 `docs/discovered-problems.md`。\n\n";
+    // 依「問題 N」的編號排序（std::stable_sort 只在 bench/ 使用）
+    std::stable_sort(g_improveTables.begin(), g_improveTables.end(),
+                     [](const BeforeAfterTable& a, const BeforeAfterTable& b) {
+                         return a.title.substr(a.title.find("問題 ") + 7, 1) < b.title.substr(b.title.find("問題 ") + 7, 1);
+                     });
+    for (std::size_t i = 0; i < g_improveTables.size(); i++) {
+        md += improveTableToMarkdown(g_improveTables[i]);
+    }
 
     md += "## 解讀\n\n";
     md += "- **HashTable**：和 `std::unordered_map` 同為平均 O(1)；n = 100,000 時 insert " +
@@ -405,16 +613,16 @@ static std::string buildReport() {
           "。兩者階數相同（平均 O(1)），倍率落在 1 倍上下，差異來自常數因子（節點配置方式、雜湊函式、rehash 時機），不是演算法層級的差距。\n";
     md += "- **MaxHeap**：n = 100,000 時 push " + describeRatio(lastRatio("MaxHeap vs priority_queue：push")) +
           "、pop " + describeRatio(lastRatio("MaxHeap vs priority_queue：pop（全部取出）")) +
-          "。自刻版每次交換都要同步更新「bidId → 位置」的 HashTable，這是為了支援 O(log n) 的 `removeById`（撤標）所付出的代價，`std::priority_queue` 沒有這個功能。\n";
+          "。自刻版每次交換都要同步更新「bidId → 位置」的位置表，這是為了支援 O(log n) 的 `removeById`（撤標）所付出的代價，`std::priority_queue` 沒有這個功能。" +
+          "**問題 5 的改善**：位置表從 `HashTable<int,int>` 改成直接定址的陣列（bidId 是連續整數流水號），差距明顯縮小（見「問題 5」各表；舊的雜湊版保留在 `bench/legacy/LegacyMaxHeap.h` 當對照）。\n";
     md += "- **BST**：隨機插入時樹高約為理想樹高的 2 倍多（見上表），insert " +
           describeRatio(lastRatio("BST vs map：insert（隨機順序）")) + "、find " +
           describeRatio(lastRatio("BST vs map：find（隨機順序，全部命中）")) +
           "（`std::map` 每次插入還要做紅黑樹的旋轉來維持平衡，所以隨機順序下未平衡的 BST 反而不輸）；" +
           "但**依序插入**時樹退化成一條鏈（樹高 = n），insert 變成 O(n²)，n = 100,000 時" +
           describeRatio(lastRatio("BST vs map：insert（依序 0,1,2,... 的退化情況）")) +
-          "，這就是 `std::map` 要做自平衡的原因。本專題的 BST 只存「進行中」的商品、結標後即移除，" +
-          "數量有限，所以採用未平衡 BST；但若連續刊登相同時長的商品，結標時間會遞增而讓樹變瘦長，" +
-          "改良方向是改用 AVL 樹或紅黑樹。\n";
+          "，這就是 `std::map` 要做自平衡的原因。**問題 1 的改善**：結標時間樹（`endTimeTree_`）已改用自刻的 AVL 樹（`core/AVLTree.h`），" +
+          "依序插入的樹高從 n 降到約 log₂ n（見「樹高」表與「問題 1」各表）；舊的 `BST.h` 保留作為對照組。\n";
     md += "- **mergeSort**：兩者都是 O(n log n)；n = 100,000 時自刻合併排序" +
           describeRatio(lastRatio("mergeSort vs std::sort：隨機整數排序（含複製資料的時間）")) +
           "。自刻版需要 O(n) 額外空間、且每次存取都有邊界檢查，但換來「穩定排序」，多欄位排序時不會打亂前一次的順序。\n";
@@ -424,6 +632,7 @@ static std::string buildReport() {
 int main() {
     const int sizes[] = {1000, 10000, 100000};
     const int sizeCount = 3;
+    g_improveTables.reserve(32);   // 同上：newImproveTable 回傳的也是 vector 元素的參照
     g_tables.reserve(16);   // newTable 回傳的是 vector 元素的參照，先預留空間避免搬移後參照失效
 
     std::cout << "Running benchmarks (this can take a little while)..." << std::endl;
@@ -435,6 +644,7 @@ int main() {
     benchBST(sizes, sizeCount);
     std::cout << "  mergeSort..." << std::endl;
     benchSort(sizes, sizeCount);
+    benchProblems();
 
     std::string report = buildReport();
     std::cout << std::endl << report;

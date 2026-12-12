@@ -121,6 +121,26 @@ static long long sortValue(const Item& item, SortField field) {
     return item.endTime;
 }
 
+// 把一筆「有效」出價（bidHistory 節點內的 Bid）記進該商品的有效出價索引（問題 4 例子 B）
+// O(1) average（HashTable 查詢／插入 + DynArray pushBack）
+static void indexActiveBid(Item& item, Bid* bid) {
+    DynArray<Bid*>* stack = item.activeBidsOf.find(bid->bidder);
+    if (stack == nullptr) {
+        item.activeBidsOf.insert(bid->bidder, DynArray<Bid*>());
+        stack = item.activeBidsOf.find(bid->bidder);
+    }
+    stack->pushBack(bid);
+}
+
+// 記錄「這位使用者出價過這件商品」：第一次才加進 biddingItems（問題 4 例子 A）
+// O(1) average（原本是 DynArray::contains 的 O(k)）
+static void noteBidding(User& user, int itemId) {
+    if (!user.biddingSet.contains(itemId)) {
+        user.biddingSet.insert(itemId, true);
+        user.biddingItems.pushBack(itemId);
+    }
+}
+
 // ======================================================================
 // 建構、重設
 // ======================================================================
@@ -135,6 +155,8 @@ void AuctionSystem::reset() {
     userNames_.clear();
     endTimeTree_.clear();
     lastClosed_.clear();
+    titleIndex_.clear();
+    bidPositions_.clear();
     now_ = 0;
     nextItemId_ = 1;
     nextBidId_ = 1;
@@ -176,7 +198,7 @@ const User* AuctionSystem::findUser(const std::string& username) const {
 // F2、F3、F4 商品
 // ======================================================================
 
-// O(log n) average
+// O(log n + L) average（L = 標題長度，建立倒排索引的 token）
 Result AuctionSystem::listItem(const std::string& seller, const std::string& title,
                                const std::string& description, long long startPrice,
                                long long minIncrement, long long durationMinutes) {
@@ -198,6 +220,7 @@ Result AuctionSystem::listItem(const std::string& seller, const std::string& tit
     }
 
     Item item;
+    item.bidHeap.useSharedPositions(&bidPositions_);                  // 所有 Heap 共用同一張「bidId -> 位置」陣列
     item.itemId = nextItemId_++;
     item.title = title;
     item.seller = seller;
@@ -208,8 +231,9 @@ Result AuctionSystem::listItem(const std::string& seller, const std::string& tit
     item.status = Item::OPEN;
 
     items_.insert(item.itemId, item);                                 // Hash Table：ID -> 商品
+    indexTitle(item.title, itemOrder_.size());                        // 倒排索引：標題 token -> 位置
     itemOrder_.pushBack(item.itemId);                                 // 刊登順序
-    endTimeTree_.insert(ItemKey(item.endTime, item.itemId), item.itemId);  // BST：依結標時間
+    endTimeTree_.insert(ItemKey(item.endTime, item.itemId), item.itemId);  // AVL：依結標時間
     sellerUser->sellingItems.pushBack(item.itemId);
     return Result::success("商品刊登成功，編號 #" + std::to_string(item.itemId), item.itemId);
 }
@@ -219,10 +243,73 @@ const Item* AuctionSystem::findItem(int itemId) const {
     return items_.find(itemId);
 }
 
+// 把文字切成字元（UTF-8）。長度由首個 byte 決定：0xxxxxxx = 1、110xxxxx = 2、1110xxxx = 3、11110xxx = 4，
+// 後面必須接 10xxxxxx。不合法的 byte 單獨算一個字元，並回傳 false
+// O(L)
+bool AuctionSystem::splitChars(const std::string& text, DynArray<std::string>& chars) {
+    bool valid = true;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t length = 1;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            length = 2;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            length = 3;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            length = 4;
+        } else if (lead >= 0x80) {
+            valid = false;                         // 單獨的後續 byte 或不合法的首 byte
+        }
+        if (length > 1) {
+            bool complete = (i + length <= text.size());
+            for (std::size_t j = 1; complete && j < length; j++) {
+                unsigned char next = static_cast<unsigned char>(text[i + j]);
+                if (next < 0x80 || next > 0xBF) {
+                    complete = false;
+                }
+            }
+            if (!complete) {
+                length = 1;                        // 不完整：首 byte 單獨算一個字元
+                valid = false;
+            }
+        }
+        chars.pushBack(text.substr(i, length));
+        i += length;
+    }
+    return valid;
+}
+
+// 在 token 的清單尾端加入 orderPosition（同一件商品重複出現的 token 只加一次；位置遞增所以清單天生有序）
+// O(1) average
+void AuctionSystem::addPosting(const std::string& token, int orderPosition) {
+    DynArray<int>* list = titleIndex_.find(token);
+    if (list == nullptr) {
+        titleIndex_.insert(token, DynArray<int>());
+        list = titleIndex_.find(token);
+    }
+    if (list->empty() || list->back() != orderPosition) {
+        list->pushBack(orderPosition);
+    }
+}
+
+// 建立標題索引：標題轉小寫後切成字元，每個字元加一筆 unigram、相鄰兩字元加一筆 bigram
+// O(L) average
+void AuctionSystem::indexTitle(const std::string& title, int orderPosition) {
+    DynArray<std::string> chars;
+    splitChars(toLowerAscii(title), chars);
+    for (int i = 0; i < chars.size(); i++) {
+        addPosting(chars.get(i), orderPosition);
+        if (i + 1 < chars.size()) {
+            addPosting(chars.get(i) + chars.get(i + 1), orderPosition);
+        }
+    }
+}
+
+// 舊做法：逐件商品比對標題（O(n·m)）。關鍵字空白（全部列出）與不合法 UTF-8 的關鍵字走這裡
 // O(n·m)
-DynArray<int> AuctionSystem::searchItems(const std::string& keyword, bool openOnly) const {
+DynArray<int> AuctionSystem::searchLinear(const std::string& lowerKeyword, bool openOnly) const {
     DynArray<int> found;
-    std::string lowerKeyword = toLowerAscii(keyword);
     for (int i = 0; i < itemOrder_.size(); i++) {                     // 線性掃描每件商品
         const Item* item = items_.find(itemOrder_.get(i));
         if (openOnly && item->status != Item::OPEN) {
@@ -230,6 +317,87 @@ DynArray<int> AuctionSystem::searchItems(const std::string& keyword, bool openOn
         }
         if (lowerKeyword.empty() ||
             toLowerAscii(item->title).find(lowerKeyword) != std::string::npos) {
+            found.pushBack(item->itemId);
+        }
+    }
+    return found;
+}
+
+// 倒排索引搜尋：
+//   1. 關鍵字（小寫）切成字元；只有 1 個字元就查 unigram，否則查每一組相鄰兩字元的 bigram
+//   2. 取出各 token 的位置清單（遞增），從最短的清單開始，對其他清單用二分搜尋逐一過濾，得到候選位置
+//   3. 候選依位置（= 刊登順序）逐一做原本的子字串比對，確保與舊版結果完全相同
+// 為什麼不會漏：關鍵字若是標題的子字串，它的每個相鄰兩字元必然也在標題中相鄰出現
+// O(t · log n + c·m)（t = 關鍵字 token 數；c = 最短清單長度；m = 標題長度）；任一 token 不存在則 O(t)
+DynArray<int> AuctionSystem::searchItems(const std::string& keyword, bool openOnly) const {
+    std::string lowerKeyword = toLowerAscii(keyword);
+    if (lowerKeyword.empty()) {
+        return searchLinear(lowerKeyword, openOnly);                  // 空白 = 全部列出
+    }
+    DynArray<std::string> chars;
+    if (!splitChars(lowerKeyword, chars)) {
+        return searchLinear(lowerKeyword, openOnly);                  // 不合法的 UTF-8：保守起見走舊做法
+    }
+
+    // 收集所有 token 對應的位置清單（相同 token 只查一次）
+    DynArray<const DynArray<int>*> lists;
+    HashTable<std::string, bool> seen;
+    int tokenCount = (chars.size() == 1) ? 1 : chars.size() - 1;
+    for (int i = 0; i < tokenCount; i++) {
+        std::string token = (chars.size() == 1) ? chars.get(0) : chars.get(i) + chars.get(i + 1);
+        if (seen.contains(token)) {
+            continue;
+        }
+        seen.insert(token, true);
+        const DynArray<int>* list = titleIndex_.find(token);
+        if (list == nullptr) {
+            return DynArray<int>();                                   // 有一個 token 沒有任何商品含有 -> 不可能符合
+        }
+        lists.pushBack(list);
+    }
+
+    // 找最短的清單當候選
+    int shortest = 0;
+    for (int i = 1; i < lists.size(); i++) {
+        if (lists.get(i)->size() < lists.get(shortest)->size()) {
+            shortest = i;
+        }
+    }
+    DynArray<int> candidates = *lists.get(shortest);
+    for (int i = 0; i < lists.size() && !candidates.empty(); i++) {
+        if (i == shortest) {
+            continue;
+        }
+        const DynArray<int>& other = *lists.get(i);
+        DynArray<int> kept;
+        for (int j = 0; j < candidates.size(); j++) {                 // 候選是否也在 other 裡：二分搜尋
+            int low = 0;
+            int high = other.size() - 1;
+            int target = candidates.get(j);
+            while (low <= high) {
+                int mid = low + (high - low) / 2;
+                if (other.get(mid) == target) {
+                    kept.pushBack(target);
+                    break;
+                }
+                if (other.get(mid) < target) {
+                    low = mid + 1;
+                } else {
+                    high = mid - 1;
+                }
+            }
+        }
+        candidates = kept;
+    }
+
+    // 驗證：對候選做原本的子字串比對（也處理 openOnly）
+    DynArray<int> found;
+    for (int i = 0; i < candidates.size(); i++) {
+        const Item* item = items_.find(itemOrder_.get(candidates.get(i)));
+        if (openOnly && item->status != Item::OPEN) {
+            continue;
+        }
+        if (toLowerAscii(item->title).find(lowerKeyword) != std::string::npos) {
             found.pushBack(item->itemId);
         }
     }
@@ -252,7 +420,9 @@ long long AuctionSystem::minNextBid(const Item& item) {
 // F5、F6、F7、F8 出價
 // ======================================================================
 
-// O(log n)
+// O(log n)（Heap 插入 O(log n)，位置表是陣列存取；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
+// 【問題 6】自動延長結標（soft close）：若出價時距離結標不到 SOFT_CLOSE_WINDOW 分鐘，結標時間延長為 now_ + SOFT_CLOSE_WINDOW。
+//   結標時間是 AVL 樹的 key，不能直接改：必須 remove(舊 key) → 更新 endTime → insert(新 key)，額外 O(log n)
 Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long amount) {
     User* user = users_.find(bidder);
     if (user == nullptr) {
@@ -281,6 +451,9 @@ Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long 
                             std::to_string(item->minIncrement) + " 元）");
     }
 
+    if (nextBidId_ > MAX_BID_ID) {
+        return Result::fail("系統的出價筆數已達上限，無法再出價");
+    }
     Bid bid;
     bid.bidId = nextBidId_++;
     bid.itemId = itemId;
@@ -291,13 +464,23 @@ Result AuctionSystem::placeBid(const std::string& bidder, int itemId, long long 
 
     item->bidHeap.push(bid);          // Max-Heap：維護最高價
     item->bidHistory.pushFront(bid);  // Linked List：歷史（新的放最前面）
-    if (!user->biddingItems.contains(itemId)) {
-        user->biddingItems.pushBack(itemId);
+    indexActiveBid(*item, item->bidHistory.front());   // 有效出價索引（Hash Table），O(1) average
+    noteBidding(*user, itemId);       // biddingSet（Hash Table）判斷是否出價過，O(1) average
+
+    std::string message = "出價成功：" + std::to_string(amount) + " 元";
+    if (item->endTime - now_ < SOFT_CLOSE_WINDOW) {
+        // 最後 SOFT_CLOSE_WINDOW 分鐘內出價：把結標時間延後到 now_ + SOFT_CLOSE_WINDOW（一定比舊的結標時間晚）
+        endTimeTree_.remove(ItemKey(item->endTime, item->itemId));   // 先用舊 key 刪除
+        item->endTime = now_ + SOFT_CLOSE_WINDOW;                    // 再更新結標時間
+        endTimeTree_.insert(ItemKey(item->endTime, item->itemId), item->itemId);   // 最後用新 key 插入
+        message += "；結標前 " + std::to_string(SOFT_CLOSE_WINDOW) + " 分鐘內出價，已自動延長結標至第 " +
+                   std::to_string(item->endTime) + " 分鐘";
     }
-    return Result::success("出價成功：" + std::to_string(amount) + " 元", bid.bidId);
+    return Result::success(message, bid.bidId);
 }
 
-// O(m + log n)
+// O(log n)（有效出價索引 O(1) average + Heap 任意刪除 O(log n)；改善前是 O(m + log n)）
+// 【問題 6】結標前 CANCEL_LOCK_MINUTES 分鐘內（含剛好 N 分鐘）不可撤標，防止 bid shielding；判斷只是 O(1) 的比較
 Result AuctionSystem::cancelBid(const std::string& bidder, int itemId) {
     if (!users_.contains(bidder)) {
         return Result::fail("找不到使用者「" + bidder + "」");
@@ -309,14 +492,19 @@ Result AuctionSystem::cancelBid(const std::string& bidder, int itemId) {
     if (item->status != Item::OPEN || now_ >= item->endTime) {
         return Result::fail("此商品已結標，無法撤回出價");
     }
-    // 歷史是「由新到舊」，所以第一個符合的就是這位使用者最新的有效出價
-    Bid* myLatest = item->bidHistory.find(
-        [&bidder](const Bid& b) { return b.active && b.bidder == bidder; });
-    if (myLatest == nullptr) {
+    if (item->endTime - now_ <= CANCEL_LOCK_MINUTES) {
+        return Result::fail("結標前 " + std::to_string(CANCEL_LOCK_MINUTES) + " 分鐘內不可撤回出價（此商品第 " +
+                            std::to_string(item->endTime) + " 分鐘結標，目前第 " + std::to_string(now_) + " 分鐘）");
+    }
+    // 有效出價索引：這位使用者在此商品的有效出價堆疊，最後一個就是最新的（O(1) average，不用翻歷史）
+    DynArray<Bid*>* myBids = item->activeBidsOf.find(bidder);
+    if (myBids == nullptr || myBids->empty()) {
         return Result::fail("您在此商品上沒有可以撤回的有效出價");
     }
+    Bid* myLatest = myBids->back();
+    myBids->popBack();
     long long cancelledAmount = myLatest->amount;
-    item->bidHeap.removeById(myLatest->bidId);   // Max-Heap：任意刪除
+    item->bidHeap.removeById(myLatest->bidId);   // Max-Heap：任意刪除 O(log n)
     myLatest->active = false;                    // 歷史保留，只是標記為已撤標
 
     std::string message = "已撤回出價 " + std::to_string(cancelledAmount) + " 元";
@@ -349,16 +537,20 @@ DynArray<Bid> AuctionSystem::bidHistory(int itemId) const {
 }
 
 // ======================================================================
-// F9、F10 BST 查詢
+// F9、F10 結標時間樹（AVL）查詢
 // ======================================================================
 
-// O(n)
+// O(log n + k)（k = min(maxCount, 進行中商品數)；maxCount <= 0 要全部時為 O(n)）
+// 【問題 2 改善】原本走訪整棵樹 O(n)，回呼只是不再加入結果；現在取到 maxCount 件就提早停止
 DynArray<int> AuctionSystem::upcomingItems(int maxCount) const {
     DynArray<int> result;
-    endTimeTree_.inorder([&result, maxCount](const ItemKey&, const int& itemId) {
-        if (maxCount <= 0 || result.size() < maxCount) {
-            result.pushBack(itemId);
-        }
+    if (maxCount <= 0) {
+        endTimeTree_.inorder([&result](const ItemKey&, const int& itemId) { result.pushBack(itemId); });
+        return result;
+    }
+    endTimeTree_.inorderWhile([&result, maxCount](const ItemKey&, const int& itemId) {
+        result.pushBack(itemId);
+        return result.size() < maxCount;           // 還沒滿就繼續，滿了就停
     });
     return result;
 }
@@ -394,7 +586,7 @@ void AuctionSystem::closeItem(int itemId) {
     }
 }
 
-// 把 BST 中所有 endTime <= now 的商品依序取出（最早的先）並結標
+// 把 AVL 樹中所有 endTime <= now 的商品依序取出（最早的先）並結標
 // O(k log n)
 void AuctionSystem::closeExpiredItems() {
     ItemKey key;
@@ -439,6 +631,17 @@ Result AuctionSystem::advanceToNextEnd() {
 // F12 排序
 // ======================================================================
 
+// 把 ids（依刊登順序）穩定排序：欄位值相同者維持原本的刊登順序
+// O(k log k)，k = ids 的筆數
+void AuctionSystem::sortIds(DynArray<int>& ids, SortField field, bool ascending) const {
+    // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
+    mergeSort(ids, [this, field, ascending](const int& a, const int& b) {
+        long long valueA = sortValue(*items_.find(a), field);
+        long long valueB = sortValue(*items_.find(b), field);
+        return ascending ? (valueA < valueB) : (valueA > valueB);
+    });
+}
+
 // O(n log n)
 DynArray<int> AuctionSystem::sortedItems(SortField field, bool ascending, bool openOnly) const {
     DynArray<int> ids;
@@ -448,12 +651,16 @@ DynArray<int> AuctionSystem::sortedItems(SortField field, bool ascending, bool o
             ids.pushBack(item->itemId);
         }
     }
-    // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
-    mergeSort(ids, [this, field, ascending](const int& a, const int& b) {
-        long long valueA = sortValue(*items_.find(a), field);
-        long long valueB = sortValue(*items_.find(b), field);
-        return ascending ? (valueA < valueB) : (valueA > valueB);
-    });
+    sortIds(ids, field, ascending);
+    return ids;
+}
+
+// O(S + k log k)（S = searchItems 的成本，k = 符合筆數）
+// 【問題 2 改善】先過濾、再只對符合的 k 件排序。穩定排序保證結果與「排序全部再濾掉不符合的」逐筆相同
+DynArray<int> AuctionSystem::sortedSearch(const std::string& keyword, SortField field, bool ascending,
+                                          bool openOnly) const {
+    DynArray<int> ids = searchItems(keyword, openOnly);    // 依刊登順序
+    sortIds(ids, field, ascending);
     return ids;
 }
 
@@ -544,6 +751,7 @@ Result AuctionSystem::loadInto(const std::string& text) {
             if (!r.ok) return Result::fail(where + " " + r.message);
         } else if (kind == "item" && f.size() == 11) {
             Item item;
+            item.bidHeap.useSharedPositions(&bidPositions_);        // 與 listItem 相同：共用位置表
             long long status = 0;
             if (!parseInt(f.get(1), item.itemId) || !parseLongLong(f.get(5), item.startPrice) ||
                 !parseLongLong(f.get(6), item.minIncrement) || !parseLongLong(f.get(7), item.endTime) ||
@@ -559,6 +767,7 @@ Result AuctionSystem::loadInto(const std::string& text) {
             if (seller == nullptr) return Result::fail(where + " 賣家「" + item.seller + "」不存在");
             if (items_.contains(item.itemId)) return Result::fail(where + " 商品編號重複");
             items_.insert(item.itemId, item);
+            indexTitle(item.title, itemOrder_.size());              // 重建標題倒排索引（存檔裡沒有它）
             itemOrder_.pushBack(item.itemId);
             seller->sellingItems.pushBack(item.itemId);
             if (item.status == Item::OPEN) {
@@ -576,6 +785,9 @@ Result AuctionSystem::loadInto(const std::string& text) {
                 !parseLongLong(f.get(6), active)) {
                 return Result::fail(where + " 出價欄位格式錯誤");
             }
+            if (bid.bidId < 1 || bid.bidId > MAX_BID_ID) {
+                return Result::fail(where + " 出價編號超出範圍（必須在 1 到 " + std::to_string(MAX_BID_ID) + " 之間）");
+            }
             bid.bidder = unescapeField(f.get(3));
             bid.active = (active != 0);
             Item* item = items_.find(bid.itemId);
@@ -583,12 +795,13 @@ Result AuctionSystem::loadInto(const std::string& text) {
             if (item == nullptr) return Result::fail(where + " 出價的商品不存在");
             if (user == nullptr) return Result::fail(where + " 出價者不存在");
             item->bidHistory.pushFront(bid);
-            if (bid.active && !item->bidHeap.push(bid)) {
-                return Result::fail(where + " 出價編號重複");
+            if (bid.active) {
+                if (!item->bidHeap.push(bid)) {
+                    return Result::fail(where + " 出價編號重複");
+                }
+                indexActiveBid(*item, item->bidHistory.front());   // 重建有效出價索引（存檔裡沒有它）
             }
-            if (!user->biddingItems.contains(bid.itemId)) {
-                user->biddingItems.pushBack(bid.itemId);
-            }
+            noteBidding(*user, bid.itemId);                        // 重建 biddingSet
         } else {
             return Result::fail(where + " 無法辨識：" + line);
         }

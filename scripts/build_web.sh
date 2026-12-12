@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.." || exit 1
 missing=0
 for file in web/index.html web/style.css web/app.js \
             web/js/core/DynArray.js web/js/core/LinkedList.js web/js/core/HashTable.js \
-            web/js/core/MaxHeap.js web/js/core/BST.js web/js/core/MergeSort.js \
+            web/js/core/MaxHeap.js web/js/core/BST.js web/js/core/AVLTree.js web/js/core/MergeSort.js \
             web/js/core/Models.js web/js/core/AuctionSystem.js; do
     if [ ! -f "$file" ]; then
         echo "build_web: 缺少檔案 $file" >&2
@@ -32,5 +32,7 @@ if ! command -v node > /dev/null 2>&1; then
 fi
 
 node tests/js/test_core.mjs || exit 1
+node tests/js/test_improvements.mjs || exit 1
+node tests/js/test_web_flow.mjs || exit 1
 echo "build_web: OK（web/ 檔案齊全、JS 核心測試通過）"
 echo "本機預覽：python -m http.server -d web 8000"

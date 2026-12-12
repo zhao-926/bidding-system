@@ -5,7 +5,7 @@
 // 注意：資料結構的限制（不准用 Map/Set/sort 等）只針對 js/core/；這裡是介面程式，可以自由使用 JS。
 
 import {
-    AuctionSystem, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE,
+    AuctionSystem, CANCEL_LOCK_MINUTES, SOFT_CLOSE_WINDOW, SORT_BY_BID_COUNT, SORT_BY_END_TIME, SORT_BY_PRICE,
 } from './js/core/AuctionSystem.js';
 import { ITEM_OPEN } from './js/core/Models.js';
 
@@ -31,16 +31,16 @@ const state = {
 const OPS = {
     register: ['註冊使用者', 'HashTable.insert', 'O(1) 平均'],
     switchUser: ['切換使用者', 'HashTable.find', 'O(1) 平均'],
-    list: ['刊登商品', 'HashTable.insert + BST.insert', 'O(1) 平均 + O(log n) 平均'],
-    bid: ['出價', 'MaxHeap.push + LinkedList.pushFront', 'O(log n) + O(1)'],
-    cancel: ['撤回出價', 'MaxHeap.removeById（HashTable 以 O(1) 找到堆積位置）', 'O(log n)'],
-    advance: ['時鐘快轉／自動結標', 'BST.popMin（每件）＋ 堆頂決定得標者', 'O(k log n)'],
-    search: ['關鍵字搜尋', 'DynArray 線性掃描', 'O(n·m)'],
-    sort: ['商品排序', 'mergeSort（穩定）', 'O(n log n)'],
+    list: ['刊登商品', 'HashTable.insert + AVL.insert（旋轉維持平衡）＋ 標題倒排索引', 'O(log n + L) 平均'],
+    bid: ['出價', 'MaxHeap.push + LinkedList.pushFront ＋ HashTable（是否出價過、有效出價索引）', 'O(log n)'],
+    cancel: ['撤回出價', 'HashTable 取出自己最新的有效出價 ＋ MaxHeap.removeById（結標前 10 分鐘內不可撤）', 'O(log n)'],
+    advance: ['時鐘快轉／自動結標', 'AVL.popMin（每件）＋ 堆頂決定得標者', 'O(k log n)'],
+    search: ['關鍵字搜尋', '標題倒排索引（bigram／unigram）取交集＋子字串驗證', 'O(c·m)，c = 候選數'],
+    sort: ['商品排序', 'sortedSearch：先過濾、再對符合的 k 件 mergeSort（穩定）', 'O(k log k)'],
     open: ['查看商品', 'HashTable.find＋Heap 堆頂＋LinkedList 走訪', 'O(1) 平均 + O(m)'],
-    upcoming: ['即將結標列表', 'BST.inorder', 'O(n)'],
-    range: ['時段範圍查詢', 'BST.rangeQuery', 'O(log n + k)'],
-    reset: ['重設為範例資料', '批次刊登與出價（HashTable、BST、MaxHeap、LinkedList）', 'O(n log n)'],
+    upcoming: ['即將結標列表', 'AVL.inorderWhile（取到 8 件就提早停止）', 'O(log n + k)'],
+    range: ['時段範圍查詢', 'AVL.rangeQuery', 'O(log n + k)'],
+    reset: ['重設為範例資料', '批次刊登與出價（HashTable、AVL、MaxHeap、LinkedList）', 'O(n log n)'],
     mine: ['我的頁面', 'HashTable.find ＋ DynArray 走訪', 'O(1) 平均 + O(k)'],
 };
 
@@ -153,21 +153,14 @@ function itemCard(item) {
 }
 
 function currentItemIds() {
-    const ids = [];
-    const matches = system.searchItems(state.search, state.openOnly);
     if (state.sort === 'listing') {
-        const all = toArray(matches);
+        const all = toArray(system.searchItems(state.search, state.openOnly));
         if (state.order === 'desc') all.reverse();
         return all;
     }
     const field = state.sort === 'price' ? SORT_BY_PRICE : (state.sort === 'bids' ? SORT_BY_BID_COUNT : SORT_BY_END_TIME);
-    const sorted = system.sortedItems(field, state.order === 'asc', state.openOnly);
-    const allowed = {};
-    for (let i = 0; i < matches.size(); i++) allowed[matches.get(i)] = true;
-    for (let i = 0; i < sorted.size(); i++) {
-        if (allowed[sorted.get(i)]) ids.push(sorted.get(i));
-    }
-    return ids;
+    // 先過濾、再排序：核心的 sortedSearch 只排序符合關鍵字的 k 件（原本是排序全部 n 件再濾掉）
+    return toArray(system.sortedSearch(state.search, field, state.order === 'asc', state.openOnly));
 }
 
 // ---------------------------------------------------------------- 各區塊繪製
@@ -204,7 +197,7 @@ function miniRow(item, whenText) {
 }
 
 function renderSide() {
-    // 即將結標：BST 中序走訪（最近的 8 件）
+    // 即將結標：AVL 中序走訪，取到最近的 8 件就停止
     const upcoming = system.upcomingItems(8);
     let html = '';
     for (let i = 0; i < upcoming.size(); i++) {
@@ -303,6 +296,8 @@ function renderDetail() {
                 (hasActive ? '<button type="button" class="btn btn-danger" data-action="cancel-bid" data-id="' + item.itemId + '">撤回我的最新出價</button>' : '') +
                 '<span class="note">最低可出價 <strong>' + money(min) + '</strong> 元' +
                 (top ? '（最高價 ' + money(top.amount) + ' ＋ 最小加價 ' + money(item.minIncrement) + '）' : '（起標價）') + '</span>' +
+                '<span class="note">規則：結標前 ' + CANCEL_LOCK_MINUTES + ' 分鐘內不可撤回出價；結標前不到 ' + SOFT_CLOSE_WINDOW +
+                ' 分鐘出價，結標時間會自動延長為出價時間＋' + SOFT_CLOSE_WINDOW + ' 分鐘。</span>' +
                 '</form>';
         }
     } else {
@@ -414,7 +409,7 @@ function hashView() {
 function bstView() {
     const tree = system.endTimeTree();
     if (tree.size() === 0) {
-        return '<div class="empty">目前沒有進行中的商品，BST 是空的。</div>';
+        return '<div class="empty">目前沒有進行中的商品，AVL 樹是空的。</div>';
     }
     const rows = toArray(tree.layout());
     const gap = rows.length > 40 ? 34 : 50;
@@ -425,7 +420,7 @@ function bstView() {
     const height = maxDepth * levelHeight + 20;
     const x = (r) => 24 + r.rank * gap;
     const y = (r) => 28 + (r.depth - 1) * levelHeight;
-    let svg = '<svg viewBox="0 0 ' + width + ' ' + height + '" width="' + width + '" height="' + height + '" role="img" aria-label="BST 樹狀圖">';
+    let svg = '<svg viewBox="0 0 ' + width + ' ' + height + '" width="' + width + '" height="' + height + '" role="img" aria-label="AVL 樹狀圖">';
     for (let i = 0; i < rows.length; i++) {
         if (rows[i].parentRank >= 0) {
             const p = rows[rows[i].parentRank];
@@ -443,21 +438,21 @@ function bstView() {
         '</b>（理想 ' + Math.ceil(Math.log2(tree.size() + 1)) + '）</span></div>' +
         '<div class="svg-wrap">' + svg + '</div>' +
         '<p class="note">節點內是商品 ID，下方 @ 是結標時間（key = (結標時間, 商品ID)）。由左到右就是中序走訪＝依結標時間排序；根節點以綠色粗框標示。' +
-        '依序插入時會退化成一條鏈（樹高 = 節點數），這是未平衡 BST 的最壞情況。</p>';
+        '這是 AVL 自平衡樹：每次插入／刪除後都會檢查平衡因子並旋轉，即使商品結標時間依序遞增（未平衡 BST 會退化成一條鏈、樹高 = 節點數），樹高仍保持 O(log n)。</p>';
 }
 
 function complexityTable() {
     return '<table class="table"><thead><tr><th>功能</th><th>資料結構與操作</th><th>複雜度</th></tr></thead><tbody>' +
         '<tr><td>依 ID 查商品／使用者</td><td>HashTable.find</td><td>O(1) 平均，最差 O(n)</td></tr>' +
-        '<tr><td>出價</td><td>MaxHeap.push ＋ LinkedList.pushFront</td><td>O(log n) ＋ O(1)</td></tr>' +
+        '<tr><td>出價</td><td>MaxHeap.push ＋ LinkedList.pushFront ＋ HashTable 索引</td><td>O(log n)</td></tr>' +
         '<tr><td>查目前最高價</td><td>MaxHeap.top（堆頂）</td><td>O(1)</td></tr>' +
-        '<tr><td>撤回出價</td><td>MaxHeap.removeById（HashTable 記位置）</td><td>O(log n)</td></tr>' +
+        '<tr><td>撤回出價</td><td>HashTable 有效出價索引 ＋ MaxHeap.removeById</td><td>O(log n)</td></tr>' +
         '<tr><td>出價歷史</td><td>LinkedList 走訪</td><td>O(m)</td></tr>' +
-        '<tr><td>即將結標列表</td><td>BST.inorder</td><td>O(n)</td></tr>' +
-        '<tr><td>時段範圍查詢</td><td>BST.rangeQuery</td><td>O(log n + k)</td></tr>' +
-        '<tr><td>結標</td><td>BST.popMin ＋ MaxHeap.top</td><td>O(log n) 每件</td></tr>' +
-        '<tr><td>商品排序</td><td>mergeSort（穩定）</td><td>O(n log n)</td></tr>' +
-        '<tr><td>關鍵字搜尋</td><td>DynArray 線性掃描</td><td>O(n·m)</td></tr>' +
+        '<tr><td>即將結標列表</td><td>AVL.inorderWhile（提早停止）</td><td>O(log n + k)</td></tr>' +
+        '<tr><td>時段範圍查詢</td><td>AVL.rangeQuery</td><td>O(log n + k)</td></tr>' +
+        '<tr><td>結標</td><td>AVL.popMin ＋ MaxHeap.top</td><td>O(log n) 每件</td></tr>' +
+        '<tr><td>商品排序</td><td>mergeSort（穩定）；搜尋＋排序只排序符合的 k 件</td><td>O(n log n)／O(k log k)</td></tr>' +
+        '<tr><td>關鍵字搜尋</td><td>標題倒排索引（bigram／unigram）取交集 ＋ 子字串驗證</td><td>O(c·m)，c = 候選數</td></tr>' +
         '</tbody></table>';
 }
 
@@ -483,9 +478,9 @@ function renderDS() {
         '<section class="panel"><h2>Max-Heap：每件商品的有效出價 <span class="tag">堆頂 = 目前最高價</span></h2>' +
         '<p><label class="field-inline" for="heapSelect">選擇商品　</label><select id="heapSelect">' + options + '</select></p>' +
         (heapItem ? heapSvg(heapItem) : '<div class="empty">沒有商品</div>') +
-        '<p class="note">金額高者在上；同價時「時間早者優先」。撤標時用 HashTable 記錄的「出價 → 陣列位置」直接找到並刪除。</p></section>' +
+        '<p class="note">金額高者在上；同價時「時間早者優先」。撤標時用「出價編號 → 陣列位置」的位置表（陣列直接定址）直接找到並刪除。</p></section>' +
         '<section class="panel"><h2>Hash Table：商品 ID → 商品 <span class="tag">separate chaining</span></h2>' + hashView() + '</section>' +
-        '<section class="panel"><h2>BST：進行中商品（依結標時間） <span class="tag">未平衡</span></h2>' + bstView() + '</section>' +
+        '<section class="panel"><h2>AVL 樹：進行中商品（依結標時間） <span class="tag">自平衡</span></h2>' + bstView() + '</section>' +
         '<section class="panel"><h2>各功能的資料結構與時間複雜度</h2>' + complexityTable() + '</section>' +
         '</div>';
 }

@@ -3,12 +3,12 @@
 // 使用到的資料結構：
 //   HashTable(商品 ID -> Item)、HashTable(使用者名稱 -> User)、
 //   Item.bidHeap（MaxHeap，最高出價）、Item.bidHistory（LinkedList，出價歷史）、
-//   BST（進行中商品依 (結標時間, ID) 排序）、DynArray（清單）、mergeSort（排序）。
+//   AVLTree（進行中商品依 (結標時間, ID) 排序；AVL 自平衡，樹高 O(log n)）、DynArray（清單）、mergeSort（排序）。
 //
 // 所有可能失敗的操作都回傳 Result = { ok, message, id }，錯誤訊息為中文，不丟例外。
 // 存檔格式與 C++ 版完全相同（見 saveToString）。
 
-import { BST } from './BST.js';
+import { AVLTree } from './AVLTree.js';
 import { DynArray } from './DynArray.js';
 import { HashTable, hashInt, hashString } from './HashTable.js';
 import { mergeSort } from './MergeSort.js';
@@ -30,7 +30,14 @@ export const SORT_BY_PRICE = 0;        // 目前價格（無人出價則為起�
 export const SORT_BY_BID_COUNT = 1;    // 有效出價數
 export const SORT_BY_END_TIME = 2;     // 結標時間
 
+// 【問題 6】拍賣規則常數（單位：模擬分鐘；C++ 版 AuctionSystem::CANCEL_LOCK_MINUTES／SOFT_CLOSE_WINDOW 同名同值）
+// 結標前 CANCEL_LOCK_MINUTES 分鐘內（剩餘時間 <= N）不可撤標：防止「先出高價嚇跑別人、最後一刻撤回」的 bid shielding
+export const CANCEL_LOCK_MINUTES = 10;
+// 出價時剩餘時間 < SOFT_CLOSE_WINDOW 分鐘，結標時間就延長為「出價時間 + SOFT_CLOSE_WINDOW」：防止最後一刻搶標（sniping）
+export const SOFT_CLOSE_WINDOW = 5;
+
 const MAX_ITEM_ID = 2147483647;        // 範圍查詢的上界用
+const MAX_BID_ID = 10000000;           // 出價編號上限（位置表是陣列，編號不能無限大）
 
 // ======================================================================
 // 小工具（不使用 JS 內建的陣列方法與字串搜尋，邏輯與 C++ 版相同）
@@ -156,6 +163,26 @@ function sortValue(item, field) {
     return item.endTime;
 }
 
+// 把一筆「有效」出價（bidHistory 節點內的 Bid）記進該商品的有效出價索引（問題 4 例子 B）
+// O(1) average（HashTable 查詢／插入 + DynArray pushBack）
+function indexActiveBid(item, bid) {
+    let stack = item.activeBidsOf.find(bid.bidder);
+    if (stack === null) {
+        stack = new DynArray();
+        item.activeBidsOf.insert(bid.bidder, stack);
+    }
+    stack.pushBack(bid);
+}
+
+// 記錄「這位使用者出價過這件商品」：第一次才加進 biddingItems（問題 4 例子 A）
+// O(1) average（原本是 DynArray.contains 的 O(k)）
+function noteBidding(user, itemId) {
+    if (!user.biddingSet.contains(itemId)) {
+        user.biddingSet.insert(itemId, true);
+        user.biddingItems.pushBack(itemId);
+    }
+}
+
 // ======================================================================
 // 範例資料（與 C++ 版完全相同）
 // ======================================================================
@@ -220,8 +247,15 @@ export class AuctionSystem {
         this._users = new HashTable(hashString);       // 使用者名稱 -> User
         this._itemOrder = new DynArray();              // 依刊登順序的商品 ID
         this._userNames = new DynArray();              // 依註冊順序的使用者名稱
-        this._endTimeTree = new BST(itemKeyLess);      // 進行中商品：ItemKey -> 商品 ID
+        this._endTimeTree = new AVLTree(itemKeyLess);  // 進行中商品：ItemKey -> 商品 ID（AVL 自平衡）
         this._lastClosed = new DynArray();             // 最近一次結標的商品 ID
+        // 【問題 3】標題倒排索引：token（小寫標題的單一字元 unigram、相鄰兩字元 bigram）-> 含有它的商品
+        // 「在 _itemOrder 的位置」（遞增排列的 DynArray）。不存檔，listItem 時加入、reset 時清空、讀檔時隨商品重建
+        this._titleIndex = new HashTable(hashString);
+        // 【問題 5】全系統共用的出價位置表：_bidPositions[bidId] = 該出價在「它所屬商品的 Heap 陣列」中的位置（-1 = 不在 Heap）。
+        // 每件商品各有一個 MaxHeap（Item.bidHeap），但 bidId 是全系統共用的流水號、每筆出價只屬於一個 Heap，
+        // 所以共用一張陣列即可（方案 A）。不存檔：讀檔時隨出價重播重建。
+        this._bidPositions = new DynArray();
     }
 
     // 清空所有資料，回到初始狀態
@@ -233,6 +267,8 @@ export class AuctionSystem {
         this._userNames.clear();
         this._endTimeTree.clear();
         this._lastClosed.clear();
+        this._titleIndex.clear();
+        this._bidPositions.clear();
         this._now = 0;
         this._nextItemId = 1;
         this._nextBidId = 1;
@@ -271,7 +307,7 @@ export class AuctionSystem {
     // ---------------- F2、F3、F4 商品 ----------------
 
     // 刊登商品；durationMinutes 為從「現在」起算的拍賣時長（分鐘）。成功時 result.id = 新商品 ID
-    // O(log n) average（HashTable 插入 O(1) + BST 插入 O(log n)）
+    // O(log n + L) average（HashTable 插入 O(1) + AVL 插入 O(log n) + 標題倒排索引 O(L)，L = 標題長度）
     listItem(seller, title, description, startPrice, minIncrement, durationMinutes) {
         const sellerUser = this._users.find(seller);
         if (sellerUser === null) {
@@ -291,6 +327,7 @@ export class AuctionSystem {
         }
 
         const item = new Item();
+        item.bidHeap.useSharedPositions(this._bidPositions);              // 所有 Heap 共用同一張「bidId -> 位置」陣列
         item.itemId = this._nextItemId++;
         item.title = title;
         item.seller = seller;
@@ -301,8 +338,9 @@ export class AuctionSystem {
         item.status = ITEM_OPEN;
 
         this._items.insert(item.itemId, item);                                        // Hash Table：ID -> 商品
+        this._indexTitle(item.title, this._itemOrder.size());                         // 倒排索引：標題 token -> 位置
         this._itemOrder.pushBack(item.itemId);                                        // 刊登順序
-        this._endTimeTree.insert(new ItemKey(item.endTime, item.itemId), item.itemId);   // BST：依結標時間
+        this._endTimeTree.insert(new ItemKey(item.endTime, item.itemId), item.itemId);   // AVL：依結標時間
         sellerUser.sellingItems.pushBack(item.itemId);
         return success('商品刊登成功，編號 #' + item.itemId, item.itemId);
     }
@@ -312,11 +350,96 @@ export class AuctionSystem {
     findItem(itemId) { return this._items.find(itemId); }
 
     // F4：關鍵字搜尋（標題包含關鍵字，英文不分大小寫；關鍵字空白則全部列出）
-    // 回傳符合的商品 ID（DynArray，依刊登順序）。線性掃描 O(n·m)，報告中作為「取捨」案例討論
+    // 回傳符合的商品 ID（DynArray，依刊登順序）。
+    // 【問題 3 改善】用「標題倒排索引」（字元 bigram / unigram -> 商品位置清單）取各清單交集縮小範圍，
+    // 再對候選商品做原本的子字串比對（結果與舊的線性掃描完全相同）。
+    // 倒排索引搜尋：
+    //   1. 關鍵字（小寫）切成字元；只有 1 個字元就查 unigram，否則查每一組相鄰兩字元的 bigram
+    //   2. 取出各 token 的位置清單（遞增），從最短的清單開始，對其他清單用二分搜尋逐一過濾，得到候選位置
+    //   3. 候選依位置（= 刊登順序）逐一做原本的子字串比對，確保與舊版結果完全相同
+    // 為什麼不會漏：關鍵字若是標題的子字串，它的每個相鄰兩字元必然也在標題中相鄰出現
+    // O(t · log n + c·m)（t = 關鍵字 token 數；c = 最短清單長度；m = 標題長度）；任一 token 不存在則 O(t)
+    // （關鍵字空白 = 全部列出，仍是 O(n)；改善前一律 O(n·m)）
     searchItems(keyword, openOnly) {
-        const found = new DynArray();
         const lowerKeyword = toLowerAscii(keyword);
-        for (let i = 0; i < this._itemOrder.size(); i++) {      // 線性掃描每件商品
+        if (lowerKeyword.length === 0) {
+            return this._searchLinear(lowerKeyword, openOnly);           // 空白 = 全部列出
+        }
+        const chars = new DynArray();
+        if (!AuctionSystem.splitChars(lowerKeyword, chars)) {
+            return this._searchLinear(lowerKeyword, openOnly);           // 不合法的字元：保守起見走舊做法
+        }
+
+        // 收集所有 token 對應的位置清單（相同 token 只查一次）
+        const lists = new DynArray();
+        const seen = new HashTable(hashString);
+        const tokenCount = (chars.size() === 1) ? 1 : chars.size() - 1;
+        for (let i = 0; i < tokenCount; i++) {
+            const token = (chars.size() === 1) ? chars.get(0) : chars.get(i) + chars.get(i + 1);
+            if (seen.contains(token)) {
+                continue;
+            }
+            seen.insert(token, true);
+            const list = this._titleIndex.find(token);
+            if (list === null) {
+                return new DynArray();                                   // 有一個 token 沒有任何商品含有 -> 不可能符合
+            }
+            lists.pushBack(list);
+        }
+
+        // 找最短的清單當候選
+        let shortest = 0;
+        for (let i = 1; i < lists.size(); i++) {
+            if (lists.get(i).size() < lists.get(shortest).size()) {
+                shortest = i;
+            }
+        }
+        let candidates = lists.get(shortest);
+        for (let i = 0; i < lists.size() && candidates.size() > 0; i++) {
+            if (i === shortest) {
+                continue;
+            }
+            const other = lists.get(i);
+            const kept = new DynArray();
+            for (let j = 0; j < candidates.size(); j++) {                // 候選是否也在 other 裡：二分搜尋
+                let low = 0;
+                let high = other.size() - 1;
+                const target = candidates.get(j);
+                while (low <= high) {
+                    const mid = low + ((high - low) >> 1);
+                    if (other.get(mid) === target) {
+                        kept.pushBack(target);
+                        break;
+                    }
+                    if (other.get(mid) < target) {
+                        low = mid + 1;
+                    } else {
+                        high = mid - 1;
+                    }
+                }
+            }
+            candidates = kept;
+        }
+
+        // 驗證：對候選做原本的子字串比對（也處理 openOnly）
+        const found = new DynArray();
+        for (let i = 0; i < candidates.size(); i++) {
+            const item = this._items.find(this._itemOrder.get(candidates.get(i)));
+            if (openOnly && item.status !== ITEM_OPEN) {
+                continue;
+            }
+            if (containsText(toLowerAscii(item.title), lowerKeyword)) {
+                found.pushBack(item.itemId);
+            }
+        }
+        return found;
+    }
+
+    // 舊做法：逐件商品比對標題（O(n·m)）。關鍵字空白（全部列出）與不合法字元的關鍵字走這裡
+    // O(n·m)
+    _searchLinear(lowerKeyword, openOnly) {
+        const found = new DynArray();
+        for (let i = 0; i < this._itemOrder.size(); i++) {              // 線性掃描每件商品
             const item = this._items.find(this._itemOrder.get(i));
             if (openOnly && item.status !== ITEM_OPEN) {
                 continue;
@@ -326,6 +449,61 @@ export class AuctionSystem {
             }
         }
         return found;
+    }
+
+    // 把文字切成「字元」（Unicode code point：UTF-16 的代理對 surrogate pair 算一個字元），結果放進 chars（DynArray）。
+    // 文字含不成對的代理字元（不合法）時回傳 false（呼叫端改用線性掃描，保證結果不變）。
+    // 與 C++ 版 splitChars（以 UTF-8 字元切分）的結果在合法文字上完全一致
+    // O(L)，L 為字串長度
+    static splitChars(text, chars) {
+        let valid = true;
+        let i = 0;
+        while (i < text.length) {
+            const code = text.charCodeAt(i);
+            let length = 1;
+            if (code >= 0xD800 && code <= 0xDBFF) {                      // 高代理：後面要接低代理
+                if (i + 1 < text.length && text.charCodeAt(i + 1) >= 0xDC00 && text.charCodeAt(i + 1) <= 0xDFFF) {
+                    length = 2;
+                } else {
+                    valid = false;
+                }
+            } else if (code >= 0xDC00 && code <= 0xDFFF) {              // 落單的低代理
+                valid = false;
+            }
+            let piece = text.charAt(i);
+            if (length === 2) {
+                piece += text.charAt(i + 1);
+            }
+            chars.pushBack(piece);
+            i += length;
+        }
+        return valid;
+    }
+
+    // 在 token 的清單尾端加入 orderPosition（同一件商品重複出現的 token 只加一次；位置遞增所以清單天生有序）
+    // O(1) average
+    _addPosting(token, orderPosition) {
+        let list = this._titleIndex.find(token);
+        if (list === null) {
+            list = new DynArray();
+            this._titleIndex.insert(token, list);
+        }
+        if (list.empty() || list.back() !== orderPosition) {
+            list.pushBack(orderPosition);
+        }
+    }
+
+    // 建立標題索引：標題轉小寫後切成字元，每個字元加一筆 unigram、相鄰兩字元加一筆 bigram
+    // O(L) average
+    _indexTitle(title, orderPosition) {
+        const chars = new DynArray();
+        AuctionSystem.splitChars(toLowerAscii(title), chars);
+        for (let i = 0; i < chars.size(); i++) {
+            this._addPosting(chars.get(i), orderPosition);
+            if (i + 1 < chars.size()) {
+                this._addPosting(chars.get(i) + chars.get(i + 1), orderPosition);
+            }
+        }
     }
 
     // 所有商品 ID（DynArray，依刊登順序）
@@ -350,7 +528,9 @@ export class AuctionSystem {
 
     // F5：出價。規則：商品須為 OPEN 且未過結標時間；賣家不能出價；
     //     第一筆 >= 起標價；之後 >= 目前最高價 + 最小加價。成功時 result.id = bidId
-    // O(log n)（Heap 插入 O(log n)、歷史 pushFront O(1)）
+    // O(log n)（Heap 插入 O(log n)，位置表是陣列存取；歷史 pushFront O(1)；兩個雜湊索引 O(1) average）
+    // 【問題 6】自動延長結標（soft close）：若出價時距離結標不到 SOFT_CLOSE_WINDOW 分鐘，結標時間延長為 now + SOFT_CLOSE_WINDOW。
+    //   結標時間是 AVL 樹的 key，不能直接改：必須 remove(舊 key) → 更新 endTime → insert(新 key)，額外 O(log n)
     placeBid(bidder, itemId, amount) {
         const user = this._users.find(bidder);
         if (user === null) {
@@ -381,6 +561,9 @@ export class AuctionSystem {
                 AuctionSystem.currentPrice(item) + ' 元＋最小加價 ' + item.minIncrement + ' 元）');
         }
 
+        if (this._nextBidId > MAX_BID_ID) {
+            return fail('系統的出價筆數已達上限，無法再出價');
+        }
         const bid = new Bid();
         bid.bidId = this._nextBidId++;
         bid.itemId = itemId;
@@ -391,14 +574,24 @@ export class AuctionSystem {
 
         item.bidHeap.push(bid);           // Max-Heap：維護最高價
         item.bidHistory.pushFront(bid);   // Linked List：歷史（新的放最前面）
-        if (!user.biddingItems.contains(itemId)) {
-            user.biddingItems.pushBack(itemId);
+        indexActiveBid(item, bid);        // 有效出價索引（Hash Table），O(1) average
+        noteBidding(user, itemId);        // biddingSet（Hash Table）判斷是否出價過，O(1) average
+
+        let message = '出價成功：' + amount + ' 元';
+        if (item.endTime - this._now < SOFT_CLOSE_WINDOW) {
+            // 最後 SOFT_CLOSE_WINDOW 分鐘內出價：把結標時間延後到 now + SOFT_CLOSE_WINDOW（一定比舊的結標時間晚）
+            this._endTimeTree.remove(new ItemKey(item.endTime, item.itemId));   // 先用舊 key 刪除
+            item.endTime = this._now + SOFT_CLOSE_WINDOW;                       // 再更新結標時間
+            this._endTimeTree.insert(new ItemKey(item.endTime, item.itemId), item.itemId);   // 最後用新 key 插入
+            message += '；結標前 ' + SOFT_CLOSE_WINDOW + ' 分鐘內出價，已自動延長結標至第 ' + item.endTime + ' 分鐘';
         }
-        return success('出價成功：' + amount + ' 元', bid.bidId);
+        return success(message, bid.bidId);
     }
 
     // F8：撤回自己在該商品「最新一筆有效出價」；商品須仍為 OPEN
-    // O(m + log n)（m = 歷史筆數；Heap 任意刪除 O(log n)）
+    // O(log n)（有效出價索引 O(1) average；Heap 任意刪除 O(log n)）
+    // 【問題 6】結標前 CANCEL_LOCK_MINUTES 分鐘內（含剛好 N 分鐘）不可撤標，防止 bid shielding；判斷只是 O(1) 的比較
+    // 【問題 4 改善】原本是 O(m + log n)：要由新到舊翻整份歷史（m = 歷史筆數）
     cancelBid(bidder, itemId) {
         if (!this._users.contains(bidder)) {
             return fail('找不到使用者「' + bidder + '」');
@@ -410,13 +603,19 @@ export class AuctionSystem {
         if (item.status !== ITEM_OPEN || this._now >= item.endTime) {
             return fail('此商品已結標，無法撤回出價');
         }
-        // 歷史是「由新到舊」，所以第一個符合的就是這位使用者最新的有效出價
-        const myLatest = item.bidHistory.find((b) => b.active && b.bidder === bidder);
-        if (myLatest === null) {
+        if (item.endTime - this._now <= CANCEL_LOCK_MINUTES) {
+            return fail('結標前 ' + CANCEL_LOCK_MINUTES + ' 分鐘內不可撤回出價（此商品第 ' + item.endTime +
+                ' 分鐘結標，目前第 ' + this._now + ' 分鐘）');
+        }
+        // 有效出價索引：這位使用者在此商品的有效出價堆疊，最後一個就是最新的（O(1) average，不用翻歷史）
+        const myBids = item.activeBidsOf.find(bidder);
+        if (myBids === null || myBids.empty()) {
             return fail('您在此商品上沒有可以撤回的有效出價');
         }
+        const myLatest = myBids.back();
+        myBids.popBack();
         const cancelledAmount = myLatest.amount;
-        item.bidHeap.removeById(myLatest.bidId);    // Max-Heap：任意刪除
+        item.bidHeap.removeById(myLatest.bidId);    // Max-Heap：任意刪除 O(log n)
         myLatest.active = false;                    // 歷史保留，只是標記為已撤標
 
         let message = '已撤回出價 ' + cancelledAmount + ' 元';
@@ -447,16 +646,19 @@ export class AuctionSystem {
         return history;
     }
 
-    // ---------------- F9、F10 BST 查詢 ----------------
+    // ---------------- F9、F10 結標時間樹（AVL）查詢 ----------------
 
     // F9：即將結標列表（進行中商品，依結標時間由近到遠），最多 maxCount 件（<=0 代表全部）
-    // O(n)（BST 中序走訪）
+    // O(log n + k)（AVL 中序走訪，取到 maxCount 件就提早停止；<=0 要全部時 O(n)）。問題 2 改善前為 O(n)
     upcomingItems(maxCount) {
         const result = new DynArray();
-        this._endTimeTree.inorder((key, itemId) => {
-            if (maxCount <= 0 || result.size() < maxCount) {
-                result.pushBack(itemId);
-            }
+        if (maxCount <= 0) {
+            this._endTimeTree.inorder((key, itemId) => result.pushBack(itemId));
+            return result;
+        }
+        this._endTimeTree.inorderWhile((key, itemId) => {
+            result.pushBack(itemId);
+            return result.size() < maxCount;           // 還沒滿就繼續，滿了就停
         });
         return result;
     }
@@ -495,7 +697,7 @@ export class AuctionSystem {
         }
     }
 
-    // 把 BST 中所有 endTime <= now 的商品依序取出（最早的先）並結標
+    // 把 AVL 樹中所有 endTime <= now 的商品依序取出（最早的先）並結標
     // O(k log n)
     _closeExpiredItems() {
         while (true) {
@@ -543,6 +745,17 @@ export class AuctionSystem {
 
     // ---------------- F12 排序 ----------------
 
+    // 把 ids（依刊登順序的 DynArray）穩定排序：欄位值相同者維持原本的刊登順序
+    // O(k log k)，k = ids 的筆數
+    _sortIds(ids, field, ascending) {
+        // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
+        mergeSort(ids, (a, b) => {
+            const valueA = sortValue(this._items.find(a), field);
+            const valueB = sortValue(this._items.find(b), field);
+            return ascending ? (valueA < valueB) : (valueA > valueB);
+        });
+    }
+
     // 商品列表排序（合併排序，穩定：欄位值相同者維持刊登順序）。回傳商品 ID 的 DynArray
     // O(n log n)
     sortedItems(field, ascending, openOnly) {
@@ -553,12 +766,16 @@ export class AuctionSystem {
                 ids.pushBack(item.itemId);
             }
         }
-        // 比較函式：a 應排在 b 前面嗎？（相等時回傳 false，穩定排序會保持原本順序）
-        mergeSort(ids, (a, b) => {
-            const valueA = sortValue(this._items.find(a), field);
-            const valueB = sortValue(this._items.find(b), field);
-            return ascending ? (valueA < valueB) : (valueA > valueB);
-        });
+        this._sortIds(ids, field, ascending);
+        return ids;
+    }
+
+    // 搜尋＋排序：先 searchItems 取出符合關鍵字的商品，再只對這 k 件穩定排序（問題 2 例子 B）
+    // 結果與「sortedItems 排全部、再濾掉不符合關鍵字的」逐筆相同，但成本是搜尋 + O(k log k)，而不是 O(n log n)
+    // O(S + k log k)（S = searchItems 的成本，k = 符合筆數）
+    sortedSearch(keyword, field, ascending, openOnly) {
+        const ids = this.searchItems(keyword, openOnly);    // 依刊登順序
+        this._sortIds(ids, field, ascending);
         return ids;
     }
 
@@ -650,6 +867,7 @@ export class AuctionSystem {
                 if (!r.ok) return fail(where + ' ' + r.message);
             } else if (kind === 'item' && f.size() === 11) {
                 const item = new Item();
+                item.bidHeap.useSharedPositions(this._bidPositions);    // 與 listItem 相同：共用位置表
                 item.itemId = parseNumber(f.get(1));
                 item.startPrice = parseNumber(f.get(5));
                 item.minIncrement = parseNumber(f.get(6));
@@ -669,6 +887,7 @@ export class AuctionSystem {
                 if (seller === null) return fail(where + ' 賣家「' + item.seller + '」不存在');
                 if (this._items.contains(item.itemId)) return fail(where + ' 商品編號重複');
                 this._items.insert(item.itemId, item);
+                this._indexTitle(item.title, this._itemOrder.size());     // 重建標題倒排索引（存檔裡沒有它）
                 this._itemOrder.pushBack(item.itemId);
                 seller.sellingItems.pushBack(item.itemId);
                 if (item.status === ITEM_OPEN) {
@@ -689,6 +908,9 @@ export class AuctionSystem {
                     bid.time === null || active === null) {
                     return fail(where + ' 出價欄位格式錯誤');
                 }
+                if (bid.bidId < 1 || bid.bidId > MAX_BID_ID) {
+                    return fail(where + ' 出價編號超出範圍（必須在 1 到 ' + MAX_BID_ID + ' 之間）');
+                }
                 bid.bidder = unescapeField(f.get(3));
                 bid.active = (active !== 0);
                 const item = this._items.find(bid.itemId);
@@ -696,12 +918,13 @@ export class AuctionSystem {
                 if (item === null) return fail(where + ' 出價的商品不存在');
                 if (user === null) return fail(where + ' 出價者不存在');
                 item.bidHistory.pushFront(bid);
-                if (bid.active && !item.bidHeap.push(bid)) {
-                    return fail(where + ' 出價編號重複');
+                if (bid.active) {
+                    if (!item.bidHeap.push(bid)) {
+                        return fail(where + ' 出價編號重複');
+                    }
+                    indexActiveBid(item, bid);                  // 重建有效出價索引（存檔裡沒有它）
                 }
-                if (!user.biddingItems.contains(bid.itemId)) {
-                    user.biddingItems.pushBack(bid.itemId);
-                }
+                noteBidding(user, bid.itemId);                  // 重建 biddingSet
             } else {
                 return fail(where + ' 無法辨識：' + line);
             }
@@ -768,7 +991,7 @@ export class AuctionSystem {
     // O(1)
     userTable() { return this._users; }
 
-    // 進行中商品的 BST
+    // 進行中商品的 AVL 樹（結標時間樹）
     // O(1)
     endTimeTree() { return this._endTimeTree; }
 }

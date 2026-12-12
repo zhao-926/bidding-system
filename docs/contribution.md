@@ -8,7 +8,8 @@
 | 鏈結串列 | `core/LinkedList.h`、`web/js/core/LinkedList.js` | 單向串列、pushFront、find、forEach | 趙加銘 |
 | 雜湊表 | `core/HashTable.h`、`web/js/core/HashTable.js` | separate chaining、djb2／乘法雜湊、rehash | 趙加銘 |
 | 最大堆積 | `core/MaxHeap.h`、`web/js/core/MaxHeap.js` | sift-up／down、依 id 任意刪除（HashTable 記位置） | 趙加銘 |
-| 二元搜尋樹 | `core/BST.h`、`web/js/core/BST.js` | insert／remove（三種情況）、rangeQuery、popMin、迴圈式走訪 | 趙加銘 |
+| 二元搜尋樹（對照組） | `core/BST.h`、`web/js/core/BST.js` | insert／remove（三種情況）、rangeQuery、popMin、迴圈式走訪 | 趙加銘 |
+| AVL 自平衡樹（結標時間樹） | `core/AVLTree.h`、`web/js/core/AVLTree.js` | 高度、LL／RR／LR／RL 旋轉、insert／remove／popMin、isValid | 趙加銘 |
 | 合併排序 | `core/MergeSort.h`、`web/js/core/MergeSort.js` | 穩定排序、自訂比較函式 | 趙加銘 |
 | 業務邏輯 | `core/AuctionSystem.*`、`web/js/core/AuctionSystem.js` | 註冊、刊登、搜尋、出價、撤標、結標、排序、時鐘、存讀檔、範例資料 | 趙加銘 |
 | CLI 介面 | `cli/main.cpp` | 14 項功能的數字選單 | 趙加銘 |

@@ -164,6 +164,27 @@ export class BST {
         }
     }
 
+    // 可提早停止的中序走訪（由小到大）：每個節點呼叫 callback(key, value)，
+    // callback 回傳 true 代表「繼續」、回傳 false 代表「到此為止」，走訪立刻結束。
+    // 只要前 k 小的節點時不必走完整棵樹（問題 2 例子 A：「即將結標」只要前 8 件）。
+    // O(h + k)，k 為實際走訪的節點數（平衡樹為 O(log n + k)）
+    inorderWhile(callback) {
+        const stack = new DynArray();
+        let current = this._root;
+        while (current !== null || !stack.empty()) {
+            while (current !== null) {
+                stack.pushBack(current);
+                current = current.left;
+            }
+            current = stack.back();
+            stack.popBack();
+            if (!callback(current.key, current.value)) {
+                return;                                    // 呼叫端說夠了，提早結束
+            }
+            current = current.right;
+        }
+    }
+
     // 範圍查詢：由小到大列出所有 low <= key <= high 的節點
     // 剪枝：key < low 的節點連同它的左子樹整個跳過；遇到 key > high 就整個結束
     // O(h + k)，k 為結果筆數（平均 O(log n + k)）
