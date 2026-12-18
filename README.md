@@ -82,7 +82,7 @@
 以下指令都在專案根目錄執行（Windows 若沒有 `make`，把 `make` 換成 `mingw32-make`）。
 
 ```bash
-make test        # 編譯並執行 C++ 單元測試（107 個測試案例，含隨機測試與暴力解比對）
+make test        # 編譯並執行 C++ 單元測試（134 個測試案例，含隨機測試與暴力解比對）
 make check       # 檢查 core/ 與 web/js/core/ 沒有使用被禁止的內建容器
 make test-js     # 執行 JS 核心測試（37 個，含「JS 與 C++ 範例資料逐位元組相同」的比對）
 make cli         # 編譯 CLI → build/auction_cli
