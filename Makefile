@@ -39,17 +39,21 @@ TEST_HDR = $(wildcard tests/*.h)
 
 all: test cli
 
+# 建立 build/ 資料夾：用 order-only 前置條件（| $(BUILD)），資料夾已存在就不會執行。
+# 不用 mkdir -p，因為從 Windows cmd（例如雙擊 start_backend.bat）執行 mingw32-make 時，
+# cmd 的 mkdir 不認得 -p，會建出名為「-p」的資料夾並在 build 已存在時報錯。
+$(BUILD):
+	mkdir $(BUILD)
+
 # ---- 單元測試 ----
-$(BUILD)/test_runner$(EXE): $(TEST_SRC) $(TEST_HDR) $(CORE_SRC) $(CORE_HDR)
-	@mkdir -p $(BUILD)
+$(BUILD)/test_runner$(EXE): $(TEST_SRC) $(TEST_HDR) $(CORE_SRC) $(CORE_HDR) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -o $@ $(TEST_SRC) $(CORE_SRC)
 
 test: $(BUILD)/test_runner$(EXE)
 	./$(BUILD)/test_runner$(EXE)
 
 # ---- CLI ----
-$(BUILD)/auction_cli$(EXE): cli/main.cpp $(CORE_SRC) $(CORE_HDR)
-	@mkdir -p $(BUILD)
+$(BUILD)/auction_cli$(EXE): cli/main.cpp $(CORE_SRC) $(CORE_HDR) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -Icore -o $@ cli/main.cpp $(CORE_SRC)
 
 cli: $(BUILD)/auction_cli$(EXE)
@@ -58,15 +62,13 @@ cli: $(BUILD)/auction_cli$(EXE)
 SERVER_SRC = server/main.cpp server/Api.cpp
 SERVER_HDR = $(wildcard server/*.h) third_party/httplib.h
 
-$(BUILD)/auction_server$(EXE): $(SERVER_SRC) $(SERVER_HDR) $(CORE_SRC) $(CORE_HDR)
-	@mkdir -p $(BUILD)
+$(BUILD)/auction_server$(EXE): $(SERVER_SRC) $(SERVER_HDR) $(CORE_SRC) $(CORE_HDR) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(SERVER_DEFS) -Icore -Iserver -o $@ $(SERVER_SRC) $(CORE_SRC) $(SERVER_LIBS)
 
 server: $(BUILD)/auction_server$(EXE)
 
 # API 層單元測試（不經網路）：Api.cpp + core + 測試；再跑 Node 整合測試（啟動真正的伺服器，見 tests/server/）
-$(BUILD)/test_server$(EXE): server/tests/test_server.cpp server/Api.cpp $(wildcard server/*.h) $(CORE_SRC) $(CORE_HDR) $(TEST_HDR)
-	@mkdir -p $(BUILD)
+$(BUILD)/test_server$(EXE): server/tests/test_server.cpp server/Api.cpp $(wildcard server/*.h) $(CORE_SRC) $(CORE_HDR) $(TEST_HDR) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -pthread -Icore -Iserver -o $@ server/tests/test_server.cpp server/Api.cpp $(CORE_SRC)
 
 test-server: $(BUILD)/test_server$(EXE) $(BUILD)/auction_server$(EXE)
@@ -78,8 +80,7 @@ e2e: $(BUILD)/auction_server$(EXE)
 	node tests/e2e/run_e2e.mjs
 
 # ---- 效能對照（bench/ 是唯一允許使用 STL 的地方）----
-$(BUILD)/bench$(EXE): bench/bench.cpp $(CORE_SRC) $(CORE_HDR)
-	@mkdir -p $(BUILD)
+$(BUILD)/bench$(EXE): bench/bench.cpp $(CORE_SRC) $(CORE_HDR) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -Icore -o $@ bench/bench.cpp $(CORE_SRC)
 
 bench: $(BUILD)/bench$(EXE)

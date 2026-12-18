@@ -192,4 +192,5 @@ python -m http.server -d web 8000   # 本機預覽網頁（需透過 http，不�
 - **並行**：`Api::handle()` 用一把 `std::mutex` 包住所有對 `AuctionSystem` 的存取（讀取也要，因為 `layout()` 會寫節點暫存欄位）。不要改成 `shared_mutex`；不要拿掉鎖來「修」測試（`--no-lock` 只是重現實驗用的選項）。
 - **持久化**：每次成功變更後原子寫入 `--data`；壞存檔不覆蓋、改名 `*.broken-時間戳`。`data/server_save.txt` 在 `.gitignore`。
 - **測試**：`make test-server`（C++ API 單元測試 + Node 整合測試，CI 會跑）、`make e2e`（Chrome 端對端，只在本機跑；需要 `data-structures/.tools/e2e` 的 `playwright-core`）。
+- **Makefile 要能在 cmd 下跑**：Windows 從 cmd（例如雙擊 `start_backend.bat`）執行 `mingw32-make` 時，Makefile 不能用 `mkdir -p` 這類 sh 指令（cmd 會建出名為「-p」的資料夾）；建立 `build/` 一律用 order-only 前置條件 `| $(BUILD)`（見 Makefile 的 `$(BUILD):` 目標）。
 - **已知限制**：後端單機、所有請求在核心裡串行（一把全域鎖，取捨見 backend.md 第 6 節）；SSE 每個連線占一條執行緒（上限 256）；沒有登入機制——「使用者」只是名字，任何連到 127.0.0.1 的人都能用任何名字操作（只綁本機，所以只有本機的人）。
