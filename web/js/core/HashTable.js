@@ -147,7 +147,7 @@ export class HashTable {
     }
 
     // 走訪第 index 個 bucket 的碰撞鏈（由鏈頭到鏈尾），對每一筆呼叫 callback(key, value)
-    // 只有 JS 版有：給「資料結構檢視」面板顯示碰撞鏈用
+    // 給「資料結構檢視」面板顯示碰撞鏈用（C++ 版也有同名函式，供本機後端的 /api/ds 使用）
     // O(該鏈長度)
     forEachInBucket(index, callback) {
         if (!Number.isInteger(index) || index < 0 || index >= this._bucketCount) {

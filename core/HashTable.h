@@ -207,6 +207,19 @@ public:
         return length;
     }
 
+    // 走訪第 index 個 bucket 的碰撞鏈（由鏈頭到鏈尾），對每一筆呼叫 callback(key, value)；index 不合法就什麼都不做
+    // 給「資料結構檢視」（網頁面板、本機後端的 /api/ds）顯示碰撞鏈用；只讀，JS 版同名同行為
+    // O(該鏈長度)
+    template <typename Func>
+    void forEachInBucket(int index, Func callback) const {
+        if (index < 0 || index >= bucketCount_) {
+            return;
+        }
+        for (Node* cur = buckets_[index]; cur != nullptr; cur = cur->next) {
+            callback(cur->key, cur->value);
+        }
+    }
+
     // 最長的鏈有多長
     // O(n + bucketCount)
     int maxChainLength() const {

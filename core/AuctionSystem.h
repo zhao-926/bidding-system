@@ -221,6 +221,18 @@ public:
     // O(1)
     int endTimeTreeSize() const { return endTimeTree_.size(); }
 
+    // 內部結構的唯讀存取（與 JS 版 itemTable() / userTable() / endTimeTree() 對應）：
+    // 給「資料結構檢視」與本機後端的 /api/ds 讀取 bucket、碰撞鏈與樹形；呼叫端只能讀，不能改
+    // O(1)
+    const HashTable<int, Item>& itemTable() const { return items_; }
+    // O(1)
+    const HashTable<std::string, User>& userTable() const { return users_; }
+    // O(1)
+    const AVLTree<ItemKey, int>& endTimeTree() const { return endTimeTree_; }
+    // 標題倒排索引目前有幾種 token（問題 3 的索引；給 /api/ds 顯示統計用）
+    // O(1)
+    int titleIndexTokenCount() const { return titleIndex_.size(); }
+
 private:
     long long now_;
     int nextItemId_;
