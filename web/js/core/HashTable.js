@@ -24,7 +24,7 @@ export function hashString(text) {
 // 整數：乘法雜湊（乘上 2654435769，再把高 16 位元折回低位元）
 // O(1)
 export function hashInt(key) {
-    let h = Math.imul(key | 0, 0x9e3779b1) >>> 0;   // 0x9e3779b1 = 2654435769
+    let h = Math.imul(key | 0, 0x9e3779b9) >>> 0;   // 0x9e3779b9 = 2654435769（與 C++ 版 hashKey(int) 同一個常數，兩邊的 bucket 排列才會一樣）
     h = (h ^ (h >>> 16)) >>> 0;
     return h;
 }

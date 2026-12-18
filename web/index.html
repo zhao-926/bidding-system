@@ -16,6 +16,7 @@
       <h1>二手交易競標平台</h1>
       <p class="brand-sub">資料結構期末專題 · 全部資料結構自行實作</p>
     </div>
+    <span id="modeBadge" class="mode-badge" role="status" aria-label="目前運作模式">連線中…</span>
   </div>
 
   <div class="topbar-group">
@@ -37,7 +38,12 @@
     <button type="button" class="btn" data-action="advance-custom">快轉</button>
   </div>
 
-  <button id="resetBtn" type="button" class="btn btn-ghost" data-action="reset">重設範例資料</button>
+  <div class="topbar-group">
+    <button id="exportBtn" type="button" class="btn btn-ghost" data-action="export" title="下載目前資料（AUCTION_V1 文字存檔）">匯出存檔</button>
+    <button id="importBtn" type="button" class="btn btn-ghost" data-action="import" title="從存檔檔案還原資料">匯入存檔</button>
+    <input id="importFile" type="file" accept=".txt,text/plain" hidden aria-label="選擇存檔檔案">
+    <button id="resetBtn" type="button" class="btn btn-ghost" data-action="reset">重設範例資料</button>
+  </div>
 </header>
 
 <main class="layout">

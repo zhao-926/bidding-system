@@ -221,7 +221,15 @@ static void test_for_each_in_bucket() {
     ASSERT_EQ(0, called);
 }
 
+// JS 版（web/js/core/HashTable.js）與 C++ 版必須用同一個雜湊函式，兩邊的「資料結構檢視」才會一致；數值固定在這裡，JS 測試檔也有同一個數字
+static void test_hash_int_fixed_value() {
+    ASSERT_EQ(2654463886u, hashKey(1));
+    ASSERT_EQ(5381u, hashKey(std::string("")));
+    ASSERT_EQ(5381u * 33u + 97u, hashKey(std::string("a")));
+}
+
 void run_hashtable_tests() {
+    RUN_TEST(test_hash_int_fixed_value);
     RUN_TEST(test_for_each_in_bucket);
     RUN_TEST(test_empty_table);
     RUN_TEST(test_insert_and_find);
