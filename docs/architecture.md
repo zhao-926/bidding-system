@@ -48,6 +48,18 @@ flowchart TB
     FILE -.- LS
 ```
 
+### 本機後端模式（網頁的第二種後端）
+
+網頁不直接依賴核心，而是依賴「後端介面」`web/js/backend/`：`LocalBackend` 包住上面的 JS 核心（瀏覽器內模式），`RemoteBackend` 呼叫本機的 C++ 後端 `server/`（後端模式）。後端自己不含任何演算法，只做「HTTP 路由 → 一把 mutex → `AuctionSystem`（C++ 核心）→ 存檔」。架構圖、API、SSE、並行策略見 [backend.md](backend.md)。
+
+```mermaid
+flowchart LR
+    WEB["網頁 app.js（async）"] --> BI["後端介面 web/js/backend/"]
+    BI -->|"沒有後端 / ?mode=local"| LB["LocalBackend"] --> JSC["JS 核心 web/js/core/"]
+    BI -->|"偵測到 /api/health"| RB["RemoteBackend"] -->|"HTTP + SSE<br/>127.0.0.1"| SRV["C++ 後端 server/<br/>Api.cpp + mutex"] --> CPPC["C++ 核心 core/"]
+    SRV --> SAVE[("data/server_save.txt")]
+```
+
 ## 2. AuctionSystem 內部持有的資料結構
 
 ```mermaid

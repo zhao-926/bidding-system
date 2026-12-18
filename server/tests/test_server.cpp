@@ -550,7 +550,68 @@ void run_server_tests() {
     RUN_TEST(test_concurrent_bids_are_serialized);
 }
 
-int main() {
+// 「為什麼需要鎖」的重現實驗：不屬於 make test-server；執行 build/test_server --no-lock-experiment [有鎖/無鎖]
+// 多個執行緒在極短時間內對同一件商品出價／撤標，結束後檢查不變量。useLock=false 時 AuctionSystem 會被同時修改。
+static int runNoLockExperiment(bool useLock) {
+    Api::Options o;
+    o.dataPath = "";
+    o.useLock = useLock;
+    Api api(o);
+    api.init();
+    call(api, "POST", "/api/items",
+         "{\"seller\":\"alice\",\"title\":\"搶標\",\"description\":\"\",\"startPrice\":1,\"minIncrement\":1,\"durationMinutes\":100000}");
+    const int threads = 8, rounds = 2000;
+    std::atomic<int> accepted(0), cancelled(0), serverErrors(0);
+    std::vector<std::thread> pool;
+    const char* names[] = {"bob", "carol", "dave", "eve"};
+    for (int t = 0; t < threads; t++) {
+        pool.emplace_back([&, t]() {
+            for (int i = 0; i < rounds; i++) {
+                std::string who = names[t % 4];
+                // 不先讀價格（讀取也要鎖，會拖慢）：直接用遞增的金額亂出，成功與否由規則決定
+                std::string body = "{\"bidder\":\"" + who + "\",\"amount\":" + std::to_string(2 + i * 2 + t) + "}";
+                ApiResponse r = call(api, "POST", "/api/items/21/bids", body);
+                if (r.status >= 500) serverErrors++;
+                if (r.ok) accepted++;
+                if (i % 3 == 0) {
+                    ApiResponse c = call(api, "POST", "/api/items/21/cancel", "{\"bidder\":\"" + who + "\"}");
+                    if (c.status >= 500) serverErrors++;
+                    if (c.ok) cancelled++;
+                }
+            }
+        });
+    }
+    for (size_t i = 0; i < pool.size(); i++) pool[i].join();
+    ApiResponse d = call(api, "GET", "/api/items/21");
+    JsonValue v;
+    std::string error;
+    bool parsed = JsonValue::parse(d.body, v, error);
+    bool historyOk = false, topOk = false;
+    if (parsed && v.get("history") != nullptr) {
+        const JsonValue* hist = v.get("history");
+        long long maxActive = 0;
+        int active = 0;
+        for (size_t i = 0; i < hist->items.size(); i++) {
+            if (hist->items[i].get("active")->boolean) {
+                active++;
+                if (hist->items[i].get("amount")->integer > maxActive) maxActive = hist->items[i].get("amount")->integer;
+            }
+        }
+        historyOk = (int)hist->items.size() == accepted.load() && (int)hist->items.size() - active == cancelled.load();
+        const JsonValue* top = v.get("item")->get("top");
+        topOk = (top != nullptr && top->type != JsonValue::NUL) ? top->get("amount")->integer == maxActive : maxActive == 0;
+    }
+    std::cout << (useLock ? "有鎖" : "無鎖") << "：成功出價 " << accepted.load() << "、成功撤標 " << cancelled.load()
+              << "、5xx " << serverErrors.load() << "、回應可解析 " << parsed << "、歷史筆數吻合 " << historyOk
+              << "、最高價吻合 " << topOk << std::endl;
+    return (serverErrors.load() == 0 && parsed && historyOk && topOk) ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc >= 2 && std::string(argv[1]) == "--no-lock-experiment") {
+        bool useLock = !(argc >= 3 && std::string(argv[2]) == "nolock");
+        return runNoLockExperiment(useLock);
+    }
     std::cout << "== 本機後端（Json、Api、事件、持久化、並行）==" << std::endl;
     run_server_tests();
     return printTestSummary();

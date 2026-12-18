@@ -161,7 +161,7 @@ python -m http.server -d web 8000   # 本機預覽網頁（需透過 http，不�
 ## 9. 部署
 
 - Pages 來源為 **GitHub Actions**（Repo Settings → Pages，已設定，不要改成從分支部署）。
-- `deploy.yml`：job `test`（`make test`、`make check`、`make test-js`、`bash scripts/build_web.sh`）通過後，job `deploy` 上傳 `web/` 並用 `actions/deploy-pages` 發布。測試失敗就不會部署。
+- `deploy.yml`：job `test`（`make test`、`make check`、`make test-js`、`bash scripts/build_web.sh`，以及後端的 `make server`、`make test-server`；push 到 `local-backend` 分支也會跑 `test`，但不部署）通過後，job `deploy` 上傳 `web/` 並用 `actions/deploy-pages` 發布。測試失敗就不會部署。
 - 網站路徑有 `/bidding-system/` 子路徑，所以頁面內資源一律用**相對路徑**（`build_web.sh` 會檢查 `index.html` 沒有以 `/` 開頭的路徑）。
 
 ## 10. 「發現問題」6 題改進（discovered-problems 分支）
@@ -180,3 +180,16 @@ python -m http.server -d web 8000   # 本機預覽網頁（需透過 http，不�
 - **N、W 常數**在 `core/AuctionSystem.h`（C++）與 `web/js/core/AuctionSystem.js`（JS，匯出）；改值時兩邊要一起改，並檢查範例資料（`SAMPLE_STEPS`）是否仍符合規則（`make test` 會用 `loadSampleData` 檢查，失敗會回報「範例資料建立失敗」）。
 - 舊做法放在 `bench/legacy/LegacyMaxHeap.h`、`tests/js/legacy/HashMaxHeap.js` 與各測試檔內，不要刪；bench 的「改善前」欄位與測試的比對對象都用它們。
 - `make bench` 會重寫 `docs/benchmark.md`（含「改善前 vs 改善後」各表）。
+
+## 11. 本機後端與前端雙模式（local-backend 分支）
+
+詳細說明在 [`docs/backend.md`](docs/backend.md)，接手時要知道的事：
+
+- **新增了什麼**：`server/`（C++ 後端：`main.cpp` HTTP 與 SSE、`Api.cpp` 路由、`Json.h`、`Events.h`）、`third_party/httplib.h`（cpp-httplib v0.72.0，MIT）、`web/js/backend/`（`LocalBackend`／`RemoteBackend`／`index.js`）、`start_backend.bat／.sh`、`tests/server/`、`tests/e2e/`。`web/app.js` 全部改成 async，只透過「後端介面」取資料；畫面文字與行為不變。
+- **規則沒變**：`core/` 與 `web/js/core/` 仍然禁止內建容器（`make check`）；`server/`、`third_party/` 可以用 STL。核心只多了**唯讀存取**：`HashTable::forEachInBucket`、`AVLTree::layout()`、`AuctionSystem::itemTable()／userTable()／endTimeTree()／titleIndexTokenCount()`（給 `/api/ds` 與資料結構檢視用），沒有改動任何演算法。
+- **兩個核心必須保持一比一**：後端測試（`tests/server/test_integration.mjs`）會把同一串操作送給 C++ 後端與 `LocalBackend`，逐欄位比對每個回應、存檔文字與資料結構快照。改核心行為時 C++ 與 JS 都要改，並且兩邊的 JSON 欄位名稱（`server/Api.cpp` 的 `writeItem` 與 `LocalBackend.js` 的 `_item`）要一致。
+- **JS 版 `hashInt` 常數已與 C++ 對齊**（`0x9e3779b9` = 2654435769）：之前誤寫成 `0x9e3779b1`，只影響 bucket 排列（不影響存檔與行為），但會讓兩種模式的資料結構檢視不一樣；`tests/js/test_core.mjs` 與 `tests/test_hashtable.cpp` 現在都固定了數值 2654463886。
+- **並行**：`Api::handle()` 用一把 `std::mutex` 包住所有對 `AuctionSystem` 的存取（讀取也要，因為 `layout()` 會寫節點暫存欄位）。不要改成 `shared_mutex`；不要拿掉鎖來「修」測試（`--no-lock` 只是重現實驗用的選項）。
+- **持久化**：每次成功變更後原子寫入 `--data`；壞存檔不覆蓋、改名 `*.broken-時間戳`。`data/server_save.txt` 在 `.gitignore`。
+- **測試**：`make test-server`（C++ API 單元測試 + Node 整合測試，CI 會跑）、`make e2e`（Chrome 端對端，只在本機跑；需要 `data-structures/.tools/e2e` 的 `playwright-core`）。
+- **已知限制**：後端單機、所有請求在核心裡串行（一把全域鎖，取捨見 backend.md 第 6 節）；SSE 每個連線占一條執行緒（上限 256）；沒有登入機制——「使用者」只是名字，任何連到 127.0.0.1 的人都能用任何名字操作（只綁本機，所以只有本機的人）。

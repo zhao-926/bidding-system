@@ -89,6 +89,9 @@ make cli         # 編譯 CLI → build/auction_cli
 make bench       # 編譯並執行效能對照，結果寫入 docs/benchmark.md（約需 15 秒）
 make web         # 部署前檢查：網頁檔案齊全、相對路徑、JS 測試
 make sample      # 重新產生 data/sample.txt（範例資料有改動時才需要）
+make server      # 編譯本機後端 → build/auction_server（見下方「本機後端模式」）
+make test-server # 後端測試：C++ API 單元測試 + Node 整合測試（會啟動真正的後端）
+make e2e         # 瀏覽器端對端測試（需要 Chrome 與 .tools/e2e 的 playwright-core，見 docs/backend.md）
 make clean       # 刪除 build/
 ```
 
@@ -115,6 +118,23 @@ python -m http.server -d web 8000
 
 網址後面可以加 `#list`、`#sell`、`#mine`、`#ds`（資料結構檢視）或 `#item=6`（直接開啟商品詳情）。
 
+### 本機後端模式（C++ 後端 + 同一個網頁）
+
+除了純靜態的網頁（資料與規則在瀏覽器的 JS 核心裡），也可以把 **C++ 核心包成本機後端**：網頁自動偵測並改走後端，只監聽 `127.0.0.1`，不需要任何雲端伺服器。
+
+```powershell
+.\start_backend.bat          # Windows：雙擊也行。會編譯（需要時）、啟動後端、開瀏覽器到 http://127.0.0.1:8080/
+./start_backend.sh           # Linux / macOS / Git Bash
+```
+
+- 開**兩個瀏覽器視窗（或分頁）**，各選一位使用者：一邊出價，另一邊**即時**看到最高價變化（SSE 推播）。
+- 後端終端機每個請求印一行：用了什麼資料結構、`AuctionSystem` 呼叫花多少毫秒。
+- 多人同時出價受一把 mutex 保護（有壓力測試）；每次成功的變更都原子寫入 `data/server_save.txt`，關掉再開資料還在。
+- 「資料結構檢視」顯示後端 C++ 核心即時走訪的結構（標示「來源：C++ 後端」）。
+- 沒有後端時（例如 GitHub Pages）網頁自動退回瀏覽器內 JS 模式；網址加 `?mode=local` 可強制瀏覽器內模式。右上角標籤顯示目前模式。
+
+完整說明（架構圖、API、SSE 事件格式、並行策略與取捨、持久化）：[`docs/backend.md`](docs/backend.md)；錄影腳本：[`docs/demo-script-backend.md`](docs/demo-script-backend.md)。
+
 ---
 
 ## 網頁版如何與 C++ 版共用演算法
@@ -129,8 +149,10 @@ python -m http.server -d web 8000
 ```
 core/        C++ 核心：DynArray、LinkedList、HashTable、MaxHeap、AVLTree、BST（對照用）、MergeSort、Models、AuctionSystem
 cli/         終端機介面
-web/         網頁（index.html、style.css、app.js）與 web/js/core/（JS 版核心）
-tests/       C++ 測試（自寫框架）與 tests/js/（JS 測試）
+web/         網頁（index.html、style.css、app.js）、web/js/core/（JS 版核心）、web/js/backend/（前端雙模式：LocalBackend／RemoteBackend）
+server/      本機後端（C++，可使用 STL）：HTTP 伺服器、API、JSON、SSE 事件、API 單元測試
+third_party/ cpp-httplib（MIT）
+tests/       C++ 測試（自寫框架）、tests/js/（JS 測試）、tests/server/（後端整合測試）、tests/e2e/（瀏覽器端對端）
 bench/       自刻 vs STL 效能對照
 data/        sample.txt（範例資料存檔）
 scripts/     check_no_stl.sh、build_web.sh
@@ -146,11 +168,13 @@ docs/        架構圖、複雜度分析、效能報告、Demo 腳本、分工�
 | [`docs/complexity.md`](docs/complexity.md) | 每個操作的時間複雜度、為什麼選這個資料結構、效能對照摘要 |
 | [`docs/benchmark.md`](docs/benchmark.md) | 自刻 vs STL 與「改善前 vs 改善後」完整量測結果（`make bench` 產生） |
 | [`docs/discovered-problems.md`](docs/discovered-problems.md) | 發現的 6 個問題與改進（情境、證據、解法、數據、測試） |
-| [`docs/demo-script.md`](docs/demo-script.md) | 3–5 分鐘錄影／口頭報告腳本 |
+| [`docs/backend.md`](docs/backend.md) | 本機後端與前端雙模式：架構圖、API、SSE、並行鎖、持久化、測試 |
+| [`docs/demo-script.md`](docs/demo-script.md) | 3–5 分鐘錄影／口頭報告腳本（線上網頁版） |
+| [`docs/demo-script-backend.md`](docs/demo-script-backend.md) | 5–8 分鐘錄影腳本（本機後端版：雙視窗即時更新、後端日誌、並行、持久化） |
 | [`docs/contribution.md`](docs/contribution.md) | 分工說明（單人完成） |
 | [`HANDOFF.md`](HANDOFF.md) | 給其他開發者／AI 的交接文件 |
 | [`PLAN.md`](PLAN.md) | 實作計畫書與完成檢查表 |
 
 ## 部署
 
-推送到 `main` 時，GitHub Actions（`.github/workflows/deploy.yml`）會先執行 C++ 測試、`make check`、JS 測試，全部通過才把 `web/` 發布到 GitHub Pages。
+推送到 `main` 時，GitHub Actions（`.github/workflows/deploy.yml`）會先執行 C++ 測試、`make check`、JS 測試、**編譯後端並跑 `make test-server`**，全部通過才把 `web/` 發布到 GitHub Pages（只部署 `web/`；Pages 上沒有後端，網頁自動使用瀏覽器內模式）。
