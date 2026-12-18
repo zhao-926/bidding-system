@@ -204,7 +204,42 @@ static void test_avl_auction_sequential_listing_height() {
     ASSERT_EQ(13, upcoming.get(2));
 }
 
+// layout()（本機後端 /api/ds 與網頁檢視面板用）：依中序列出節點，rank = 中序名次，parentRank 指向父節點，根的 parentRank = -1
+static void test_avl_layout() {
+    AVLTree<int, int> tree;
+    ASSERT_EQ(0, tree.layout().size());
+    SimpleRandom rng(77);
+    std::map<int, int> model;
+    for (int i = 0; i < 300; i++) {
+        int k = rng.next(1000);
+        tree.insert(k, k * 2);
+        model[k] = k * 2;
+    }
+    DynArray<AVLTree<int, int>::LayoutEntry> rows = tree.layout();
+    ASSERT_EQ((int)model.size(), rows.size());
+    int index = 0;
+    int roots = 0;
+    int maxDepth = 0;
+    for (std::map<int, int>::const_iterator it = model.begin(); it != model.end(); ++it, ++index) {
+        const AVLTree<int, int>::LayoutEntry& e = rows.get(index);
+        ASSERT_EQ(it->first, e.key);                     // 中序 = key 由小到大
+        ASSERT_EQ(it->second, e.value);
+        ASSERT_EQ(index, e.rank);
+        if (e.parentRank == -1) {
+            roots++;
+            ASSERT_EQ(1, e.depth);
+        } else {
+            const AVLTree<int, int>::LayoutEntry& parent = rows.get(e.parentRank);
+            ASSERT_EQ(parent.depth + 1, e.depth);       // 子節點比父節點深一層
+        }
+        if (e.depth > maxDepth) maxDepth = e.depth;
+    }
+    ASSERT_EQ(1, roots);
+    ASSERT_EQ(tree.height(), maxDepth);                  // 最深的層數 = 樹高
+}
+
 void run_avltree_tests() {
+    RUN_TEST(test_avl_layout);
     RUN_TEST(test_avl_basic_operations);
     RUN_TEST(test_avl_four_rotations);
     RUN_TEST(test_avl_sequential_insert_stays_balanced);

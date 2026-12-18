@@ -200,7 +200,29 @@ static void test_negative_keys() {
     ASSERT_EQ(3, *table.find(0));
 }
 
+// forEachInBucket（資料結構檢視用）：每個 bucket 走訪到的元素數 = bucketLength，全部加起來 = size；不合法的 index 什麼都不做
+static void test_for_each_in_bucket() {
+    HashTable<int, int> table;
+    for (int i = 0; i < 100; i++) table.insert(i, i * 10);
+    int total = 0;
+    for (int b = 0; b < table.bucketCount(); b++) {
+        int count = 0;
+        table.forEachInBucket(b, [&count](const int& key, const int& value) {
+            ASSERT_EQ(key * 10, value);
+            count++;
+        });
+        ASSERT_EQ(table.bucketLength(b), count);
+        total += count;
+    }
+    ASSERT_EQ(100, total);
+    int called = 0;
+    table.forEachInBucket(-1, [&called](const int&, const int&) { called++; });
+    table.forEachInBucket(table.bucketCount(), [&called](const int&, const int&) { called++; });
+    ASSERT_EQ(0, called);
+}
+
 void run_hashtable_tests() {
+    RUN_TEST(test_for_each_in_bucket);
     RUN_TEST(test_empty_table);
     RUN_TEST(test_insert_and_find);
     RUN_TEST(test_insert_duplicate_key_updates);
