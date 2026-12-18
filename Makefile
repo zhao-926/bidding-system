@@ -73,6 +73,10 @@ test-server: $(BUILD)/test_server$(EXE) $(BUILD)/auction_server$(EXE)
 	./$(BUILD)/test_server$(EXE)
 	node tests/server/test_integration.mjs
 
+# 瀏覽器端對端測試：需要 data-structures/.tools/e2e（playwright-core）與已安裝的 Chrome；會自己啟動後端
+e2e: $(BUILD)/auction_server$(EXE)
+	node tests/e2e/run_e2e.mjs
+
 # ---- 效能對照（bench/ 是唯一允許使用 STL 的地方）----
 $(BUILD)/bench$(EXE): bench/bench.cpp $(CORE_SRC) $(CORE_HDR)
 	@mkdir -p $(BUILD)
@@ -86,6 +90,7 @@ test-js:
 	node tests/js/test_core.mjs
 	node tests/js/test_improvements.mjs
 	node tests/js/test_web_flow.mjs
+	node tests/js/test_local_backend.mjs
 
 web:
 	bash scripts/build_web.sh
