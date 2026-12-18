@@ -35,10 +35,20 @@ private:
         Node* left;
         Node* right;
         int height;                 // 以此節點為根的子樹高度（葉節點 = 1）
-        Node(const K& k, const V& v) : key(k), value(v), left(nullptr), right(nullptr), height(1) {}
+        mutable int rank;           // 只給 layout() 暫存「中序名次」用
+        Node(const K& k, const V& v) : key(k), value(v), left(nullptr), right(nullptr), height(1), rank(0) {}
     };
 
 public:
+    // layout() 回傳的一列：一個節點的位置資訊（給「資料結構檢視」畫樹用）
+    struct LayoutEntry {
+        K key;
+        V value;
+        int depth;          // 深度（根 = 1）
+        int rank;           // 中序名次（0 起算，可當 x 座標）
+        int parentRank;     // 父節點的 rank（根 = -1）
+    };
+
     // O(1)
     AVLTree() : root_(nullptr), size_(0) {}
 
@@ -195,6 +205,55 @@ public:
     // 樹高（空樹 0、只有根 1）。每個節點都存了高度，所以直接讀根節點即可（BST 版要 O(n)）
     // O(1)
     int height() const { return heightOf(root_); }
+
+    // 給「資料結構檢視」畫樹用（只讀）：依中序列出每個節點的 { key, value, depth, rank, parentRank }，
+    // 與 JS 版 layout() 相同；本機後端的 /api/ds 用它輸出樹形
+    // O(n)
+    DynArray<LayoutEntry> layout() const {
+        DynArray<Node*> order;                         // 依中序的節點
+        DynArray<int> depths;                          // 對應的深度
+        DynArray<Node*> parents;                       // 對應的父節點
+        DynArray<Node*> stack;
+        DynArray<int> stackDepth;
+        DynArray<Node*> stackParent;
+        Node* current = root_;
+        int currentDepth = 1;
+        Node* currentParent = nullptr;
+        while (current != nullptr || !stack.empty()) {
+            while (current != nullptr) {
+                stack.pushBack(current);
+                stackDepth.pushBack(currentDepth);
+                stackParent.pushBack(currentParent);
+                currentParent = current;
+                current = current->left;
+                currentDepth++;
+            }
+            Node* node = stack.back();
+            int depth = stackDepth.back();
+            Node* parent = stackParent.back();
+            stack.popBack();
+            stackDepth.popBack();
+            stackParent.popBack();
+            node->rank = order.size();                 // 中序名次
+            order.pushBack(node);
+            depths.pushBack(depth);
+            parents.pushBack(parent);
+            current = node->right;
+            currentDepth = depth + 1;
+            currentParent = node;
+        }
+        DynArray<LayoutEntry> result;
+        for (int i = 0; i < order.size(); i++) {
+            LayoutEntry entry;
+            entry.key = order.get(i)->key;
+            entry.value = order.get(i)->value;
+            entry.depth = depths.get(i);
+            entry.rank = i;
+            entry.parentRank = (parents.get(i) == nullptr) ? -1 : parents.get(i)->rank;
+            result.pushBack(entry);
+        }
+        return result;
+    }
 
     // 刪除所有節點
     // O(n)

@@ -24,7 +24,7 @@ export function hashString(text) {
 // 整數：乘法雜湊（乘上 2654435769，再把高 16 位元折回低位元）
 // O(1)
 export function hashInt(key) {
-    let h = Math.imul(key | 0, 0x9e3779b1) >>> 0;   // 0x9e3779b1 = 2654435769
+    let h = Math.imul(key | 0, 0x9e3779b9) >>> 0;   // 0x9e3779b9 = 2654435769（與 C++ 版 hashKey(int) 同一個常數，兩邊的 bucket 排列才會一樣）
     h = (h ^ (h >>> 16)) >>> 0;
     return h;
 }
@@ -147,7 +147,7 @@ export class HashTable {
     }
 
     // 走訪第 index 個 bucket 的碰撞鏈（由鏈頭到鏈尾），對每一筆呼叫 callback(key, value)
-    // 只有 JS 版有：給「資料結構檢視」面板顯示碰撞鏈用
+    // 給「資料結構檢視」面板顯示碰撞鏈用（C++ 版也有同名函式，供本機後端的 /api/ds 使用）
     // O(該鏈長度)
     forEachInBucket(index, callback) {
         if (!Number.isInteger(index) || index < 0 || index >= this._bucketCount) {

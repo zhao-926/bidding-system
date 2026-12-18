@@ -299,6 +299,11 @@ struct User {
 - 每項都要：C++ 與 JS 一比一、新舊做法隨機比對測試、`make bench` 的改善前後數字、更新 `docs/complexity.md`；**存檔格式不變**
 - **驗收**：`make test`、`make check`、`make test-js`、`make web`、`make bench` 全過
 
+### Phase 9 — 本機後端與前端雙模式（local-backend 分支）
+- 計畫書在 `../本機後端/計畫書.md`，實作結果在 `../本機後端/實作報告.md`；文件見 [docs/backend.md](docs/backend.md)、[docs/demo-script-backend.md](docs/demo-script-backend.md)。
+- C++ 本機後端（`server/`，cpp-httplib，只綁 127.0.0.1）＋ 前端雙模式（`web/js/backend/`）＋ SSE 即時更新 ＋ 並行鎖與壓力測試 ＋ 原子持久化 ＋ `start_backend.bat／.sh`。
+- **驗收**：`make test`、`make check`、`make test-js`、`make web`、`make server`、`make test-server`、`make e2e` 全過；GitHub Pages 仍可用（自動退回瀏覽器內模式）。
+
 ---
 
 ## 8. 範例資料要求

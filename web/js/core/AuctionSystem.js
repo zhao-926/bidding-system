@@ -994,4 +994,8 @@ export class AuctionSystem {
     // 進行中商品的 AVL 樹（結標時間樹）
     // O(1)
     endTimeTree() { return this._endTimeTree; }
+
+    // 標題倒排索引目前有幾種 token（問題 3 的索引；給「資料結構檢視」顯示統計用）
+    // O(1)
+    titleIndexTokenCount() { return this._titleIndex.size(); }
 }

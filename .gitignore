@@ -17,3 +17,9 @@ Thumbs.db
 # CLI 執行時產生的存檔
 data/save.txt
 test_save_tmp.txt
+
+# 本機後端（server/）執行時產生的存檔與暫存
+data/server_save.txt
+data/server_save.txt.tmp
+data/server_save.txt.broken-*
+data/*.tmp
